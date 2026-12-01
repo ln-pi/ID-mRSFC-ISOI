@@ -22,7 +22,9 @@ python run.py --from "<旧输出目录>" --stage report
 
 输入及插件配置见 [插件契约](plugin_contract.md)。重绘和显式比较都创建新批次，已有输入系列保持只读。配对比较按鼠 ID、周次和 Run 对齐，双方有效采集必须一致，不自动取交集。`--configs` 不会自动触发 GSR/noGSR 配对。示例见 [批次输出布局](batch_output.md)。
 
-工作根目录为 `F:/Projects/ID-mRSFC-ISOI/P3_HighDimension`。入口不依赖 VS Code debug 或手工设置 PYTHONPATH。
+论文主图另有默认关闭的 [NIID 论文图插件](../plugins/function/niid_figure/README.md)。在完整 A/N 批次使用 `--configs … --function niid_figure --paper-config configs/niid_figure.yaml`，可从原始输入或分别导入两组已完成的 FC；数值分析与作图在同一批次发布。G/H 仅在对应证据通过校验时出图。NIID 不提供历史结果重绘；常规报告入口与 Geometry 不变。
+
+相对路径以当前 `run.py` 所在的工作树为根。入口不依赖 VS Code debug 或手工设置 PYTHONPATH。
 
 ```powershell
 conda activate ID-mRSFC-ISOI
@@ -94,7 +96,7 @@ python run.py -c configs/Aseries.yaml --stage edges --import-fc "F:\path\to\save
 python run.py -c configs/Aseries.yaml --start edges --import-fc "F:\path\to\saved_output"
 ```
 
-接受单次输出根目录或其 correlation/Correlation 子目录。只读取可信本地 PKL；导入保持原字节，先核验全部表、范围、ROI 顺序及已有目标，再写入 P3 工作树的独立输出。缺失单元格保留为缺失。格式损坏或源审计不一致直接失败，不会为了导入而改变鼠名单。没有源审计时从单元格重建，并注明来源资料缺失。
+每个导入源接受一套系列输出根目录或其 `correlation` / `Correlation` 子目录。双系列同批导入时使用 `--configs A.yaml N.yaml --start edges --import-fc <A源> --import-fc <N源>`；来源与配置按顺序一一对应。只读取可信本地 PKL；导入保持原字节，先核验全部表、范围、ROI 顺序及已有目标，再写入新批次。缺失单元格保留为缺失。格式损坏或源审计不一致直接失败，不会为了导入而改变鼠名单。没有源审计时从单元格重建，并注明来源资料缺失。
 
 新路径使用小写 correlation。仅有历史大写目录时允许读取；在区分大小写的文件系统发现两个不同目录则报错。源配置、原始 FC SHA256 和审计被记录。导入路径本身不能证明 GSR/Suite2p 等处理等价，也不表示本次决定了正式主分析的预处理来源。
 

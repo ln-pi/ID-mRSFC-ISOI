@@ -21,13 +21,13 @@ SHARED_DISPLAY = ("defaults", "time_start", "colormaps", "color_scale", "metrics
                   "view_markers", "trajectory_figsize")
 
 
-def load_series(root):
+def load_series(root, *, edge_only=False):
     identity = root / "metadata/data_identity.json"
     scope = json.loads(identity.read_text(encoding="utf-8"))["scope"]
     hashes = {identity.relative_to(root).as_posix(): sha256(identity)}
     products = set()
     positions = None
-    for relative in REPORT_PRODUCTS:
+    for relative in (() if edge_only else REPORT_PRODUCTS):
         path = root / "results" / relative
         if not path.is_file():
             continue

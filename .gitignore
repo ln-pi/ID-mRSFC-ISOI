@@ -3,6 +3,7 @@ __pycache__/
 !/data/mask/
 logs/
 reports/
+tests/
 validation/
 
 # Keep project documentation; exclude local handover, work and validation records.

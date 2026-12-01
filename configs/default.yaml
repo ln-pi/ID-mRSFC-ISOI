@@ -303,6 +303,8 @@ plugins:                                                     #	Source and functi
           seed: 42                                           #	Random seed for comparison resampling and candidate selection.
           repeats: 200                                       #	Number of comparison sensitivity resamples.
           candidate_limit: 9                                 #	Maximum number of other animals sampled per query.
+    niid_figure:                                             #	NIID manuscript analysis and figures in a full A/N batch.
+      enabled: false
     seedfc_supplement:                                       #	Supplementary SeedFC metrics and reports.
       enabled: false                                         #	Enable this plugin or postprocessing task.
       options:                                               #	Supplementary metrics and matrix options.

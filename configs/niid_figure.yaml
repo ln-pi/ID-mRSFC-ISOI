@@ -1,0 +1,80 @@
+# NIID manuscript settings for an A/N batch with niid_figure enabled.
+analysis:
+  scope:
+    atlas: FourNetworks
+    branch: noGSR
+    groups: [Aseries, Nseries]
+    runs: [Run01, Run02]
+    baseline_week: 03w   # Post-injection reference, not a pre-disease baseline.
+    weeks: [03w, 04w, 05w, 06w, 07w, 08w, 09w, 10w, 11w, 12w, 13w]
+    fixed_weeks: [03w, 04w, 05w, 06w, 07w, 08w, 09w, 10w, 11w, 12w, 13w]
+    late_window: [11w, 12w, 13w]
+    exploratory_window: [10w, 11w, 12w, 13w]
+    min_mice: 2
+  pca:
+    method: mouse_week_common
+    fit_weeks: [03w, 04w, 05w, 06w, 07w, 08w, 09w, 10w, 11w, 12w, 13w]
+    legacy_fit_weeks: all
+    n_components: 2
+    near_degenerate_threshold: 0.10
+    leave_one_out: true
+    demeaned_edges: true
+  inference:
+    seed: 42
+    repeats: 2000
+    level: 0.95
+    min_valid: 1800
+  heterogeneity:
+    enabled: true
+    weighting: identity
+    min_jackknife_mice: 8 # Below this count, report leave-one ranges, not confidence intervals.
+  edges:
+    enabled: true
+    test: none           # One fixed edge family is recorded; no inferential edge tests in T2.
+    direction_tolerance: 1.0e-12
+  graph:
+    enabled: true          # Omit G until a reviewed, matching spatial asset pair is supplied.
+    coordinates: null      # CSV; asset paths are relative to this YAML unless absolute.
+    outline: null          # Reviewed outline and orientation JSON in the same coordinate frame.
+    frame: null
+    version: null
+    min_abs_effect: null   # Lock before inspecting formal effects; never use a top-k fallback.
+  phenotype:
+    enabled: false         # Requires an independently confirmed mouse-level endpoint CSV.
+    input: null
+    format: csv
+    source: null
+    version: null
+    independent_confirmed: false
+    kind: endpoint
+    series: Nseries
+    week: null
+    tolerance_weeks: 0
+    cohort: available_paired
+    feature: late_pc1_change
+    columns: {series: series, mouse: mouse_id, week: week, value: value, unit: unit}
+    units: null
+    direction: unsigned
+    covariates: {}
+    min_mice: 8
+render:
+  panels: [A, B, C, D, E, F, G, H]  # Unavailable or disabled panels are omitted, never placeholders.
+  snapshot_weeks: [03w, 09w, 12w]
+  cohort: available_paired
+  formats: [pdf, svg, png]
+  dpi: 300
+  figsize: [11.8, 17.5]  # Combined figure: full-width A, D and F.
+  panel_size: [4.2, 2.8]
+  font_family: DejaVu Sans
+  font_size: 9
+  group_colors:
+    Aseries: '#386A9E'
+    Nseries: '#AC482C'
+  linewidth: 1.8
+  point_size: 24
+  individual_alpha: 0.24
+  interval_alpha: 0.17
+  edge_limit: null       # Shared fixed ±limit if provided; otherwise auto over all displayed F edges.
+  network_order: [Motor, Somatosensory, Visual, DefaultMode]
+  graph_max_edges: 12      # Draw at most this many already-eligible edges, in locked rank order.
+  graph_width_range: [0.6, 3.0]

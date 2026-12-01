@@ -20,6 +20,8 @@ def batch_functions(contexts):
         spec = plugin.spec.get("batch")
         if not spec or not all(name in item for item in enabled):
             continue
+        if spec.get("pair") == "an" and not is_an_pair([ctx.data_identity["scope"] for ctx in contexts]):
+            continue
         source = spec.get("source")
         if source and not all(ctx.workflow.source and ctx.workflow.source.spec["id"] == source for ctx in contexts):
             continue
@@ -31,20 +33,40 @@ def is_an_pair(scopes):
             and scopes[0]["branch"] == scopes[1]["branch"])
 
 
+def _import_paths(root, source, count, stage, start):
+    if source is None:
+        return [None] * count
+    supplied = source if isinstance(source, (tuple, list)) else [source]
+    if not ((count == len(supplied) == 1 and (stage or start) == "edges")
+            or (count == len(supplied) == 2 and stage is None and start == "edges")):
+        raise ValueError("FC import requires one source per configuration: one with an edges stage/start, "
+                         "or two ordered sources with --start edges")
+    if any(not isinstance(item, (str, Path)) or not str(item).strip() for item in supplied):
+        raise ValueError("FC import sources must be nonempty paths")
+    resolved = [(root / item).resolve() for item in supplied]
+    # The import worker accepts either a saved series root or its correlation directory.
+    series_roots = [path.parent if path.name.casefold() == "correlation" else path for path in resolved]
+    if len(set(series_roots)) != len(series_roots):
+        raise ValueError("Two configurations require distinct FC import source directories")
+    return resolved
+
+
 def run_batch(configs, *, project_root, stage=None, start=None, dry_run=False,
               import_source=None, report_section="all", output_root=None, resume_batch=None,
-              execute=None, tag=None, enabled_functions=()):
+              execute=None, tag=None, enabled_functions=(), paper_config=None):
     root = Path(project_root).resolve()
     from srcs.core.runtime import exclusive_run, select_steps
     from srcs.utils.config import load_context
     from srcs.workflow import REPORT_SECTIONS
 
-    if import_source and (len(configs) != 1 or (stage or start) != "edges"):
-        raise ValueError("FC import requires one configuration and an edges start")
     configs = [(root / config).resolve() for config in configs]
+    if not configs:
+        raise ValueError("A batch requires at least one configuration")
+    import_sources = _import_paths(root, import_source, len(configs), stage, start)
     contexts = [load_context(path, create_dirs=False, enabled_functions=enabled_functions) for path in configs]
-    if import_source and contexts[0].workflow.source:
-        raise ValueError("Cannot import FC while an external source is enabled")
+    for path, context, source in zip(configs, contexts, import_sources):
+        if source is not None and context.workflow.source:
+            raise ValueError(f"Cannot import FC while an external source is enabled: {path}")
     for context in contexts:
         context.args.tag = tag
     workflows = [context.workflow for context in contexts]
@@ -61,6 +83,26 @@ def run_batch(configs, *, project_root, stage=None, start=None, dry_run=False,
     scopes = [context.data_identity["scope"] for context in contexts]
     can_compare = full_report and is_an_pair(scopes)
     functions = list(batch_functions(contexts)) if full_report and not stage and (len(contexts) == 1 or can_compare) else []
+    niid_enabled = [any(plugin.spec["id"] == "niid_figure" for plugin in workflow.functions)
+                    for workflow in workflows]
+    niid = any(niid_enabled) or "niid_figure" in enabled_functions
+    if paper_config is not None and not niid:
+        raise ValueError("--paper-config requires the niid_figure batch function")
+    function_kwargs = {}
+    if niid:
+        if not is_an_pair(scopes) or not all(niid_enabled):
+            raise ValueError("niid_figure requires exactly two independent same-branch A/N configurations, both enabled")
+        if stage or not full_report or any("edges" not in plan for plan in plans):
+            raise ValueError("niid_figure requires a full batch plan containing edges and report, not --stage or partial reports")
+        if resume_batch is not None:
+            raise ValueError("niid_figure requires a fresh batch; --resume-batch is not supported")
+        hook = next(((plugin, spec) for name, plugin, spec in functions if name == "niid_figure"), None)
+        if hook is None or not hook[1].get("validate") or not hook[1].get("run"):
+            raise ValueError("niid_figure batch hooks are incomplete")
+        plugin, spec = hook
+        paper_config = (root / paper_config).resolve() if paper_config is not None else None
+        prepared = plugin.entry(spec["validate"])(contexts, paper_config=paper_config)
+        function_kwargs["niid_figure"] = dict(paper_config=paper_config, prepared=prepared)
     names = [context.analysis_tag for context in contexts]
     if len(set(name.casefold() for name in names)) != len(names):
         raise ValueError("Two configurations resolve to the same series directory; use distinct configurations")
@@ -73,6 +115,8 @@ def run_batch(configs, *, project_root, stage=None, start=None, dry_run=False,
     task = stage or (f"From-{start}" if start and start not in ("seedfc", "fc", "preprocess") else "Core")
     if not stage and any("geometry" in plan for plan in plans):
         task += "-Geometry"
+    if niid:
+        task += "-NIID"
     if tag and tag.casefold() not in task.casefold().split("-"):
         task += "-" + tag
     if resume_batch is not None:
@@ -95,6 +139,9 @@ def run_batch(configs, *, project_root, stage=None, start=None, dry_run=False,
                    log=layout.relative(layout.logger_path(label)), status="planned",
                    stages=[dict(stage=current, status="planned") for current in plan])
               for config, context, output, label, plan in zip(configs, contexts, outputs, log_names, plans)]
+    for entry, source in zip(series, import_sources):
+        if source is not None:
+            entry["import_fc"] = str(source)
     batch = dict(status="planned", kind="pipeline", started=timestamp(), project_root=str(root),
                  python=sys.executable, series=series, report_section=report_section,
                  functions={name: dict(status="planned", inputs=names, results=[]) for name, _, _ in functions})
@@ -121,12 +168,12 @@ def run_batch(configs, *, project_root, stage=None, start=None, dry_run=False,
                     batch["comparison"] = previous["comparison"]
                 batch["functions"] = {**previous.get("functions", {}), **batch["functions"]}
         return _execute(layout, batch, root, series, outputs, contexts, functions, execute,
-                        can_compare=can_compare, dry_run=dry_run, tag=tag, import_source=import_source,
-                        enabled_functions=enabled_functions)
+                        can_compare=can_compare, dry_run=dry_run, tag=tag, import_sources=import_sources,
+                        enabled_functions=enabled_functions, function_kwargs=function_kwargs)
 
 
 def _execute(layout, batch, root, series, outputs, contexts, functions, execute, *,
-             can_compare, dry_run, tag, import_source, enabled_functions):
+             can_compare, dry_run, tag, import_sources, enabled_functions, function_kwargs):
     from srcs.utils.logger import setup_logger, close_log_file
 
     print(f"Batch output: {layout.root}", flush=True)
@@ -151,7 +198,7 @@ def _execute(layout, batch, root, series, outputs, contexts, functions, execute,
         if not dry_run:
             batch["status"] = "running"
             save()
-        for index, (entry, output) in enumerate(zip(series, outputs), 1):
+        for index, (entry, output, imported) in enumerate(zip(series, outputs, import_sources), 1):
             logger.info("[%s/%s] %s -> %s", index, len(series), Path(entry["config"]).name, output.name)
             logger.info("Stages: %s", ", ".join(step["stage"] for step in entry["stages"]))
             if not dry_run:
@@ -168,8 +215,8 @@ def _execute(layout, batch, root, series, outputs, contexts, functions, execute,
                     command.extend(["--tag", tag])
                 for name in enabled_functions:
                     command.extend(["--function", name])
-                if import_source and current == "edges":
-                    command.extend(["--import-fc", str((root / import_source).resolve())])
+                if imported is not None and current == "edges":
+                    command.extend(["--import-fc", str(imported)])
                 active = step
                 step.update(status="running", started=timestamp())
                 save()
@@ -213,7 +260,8 @@ def _execute(layout, batch, root, series, outputs, contexts, functions, execute,
             active.update(status="running", started=timestamp())
             save()
             run = plugin.entry(spec["run"])
-            for result in run(outputs, contexts, destination=layout.compare if len(outputs) > 1 else outputs[0]):
+            for result in run(outputs, contexts, destination=layout.compare if len(outputs) > 1 else outputs[0],
+                              **function_kwargs.get(name, {})):
                 active["results"].append({key: layout.relative(value) if key in {"path", "numeric"} else value
                                           for key, value in result.items()})
                 save()

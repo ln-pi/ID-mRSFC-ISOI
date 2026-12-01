@@ -1,0 +1,7 @@
+id: niid_figure
+kind: function
+dependencies: [numpy, pandas, sklearn, matplotlib]
+batch:
+  pair: an
+  validate: workflow:validate_batch
+  run: workflow:run_batch
