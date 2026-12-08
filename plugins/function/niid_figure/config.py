@@ -1,4 +1,4 @@
-"""Strict, separate numerical and presentation configuration for NIID T0–T3."""
+"""Validate separate numerical and presentation settings for the NIID figures."""
 from math import isfinite
 from pathlib import Path
 
@@ -80,7 +80,7 @@ def validate_analysis(analysis):
     if pca["legacy_fit_weeks"] != "all":
         _ids(pca["legacy_fit_weeks"], "analysis.pca.legacy_fit_weeks")
     if type(pca["n_components"]) is not int or pca["n_components"] != 2:
-        raise ValueError("analysis.pca.n_components must be 2 for T1")
+        raise ValueError("analysis.pca.n_components must be 2 for the PC1/PC2 figure")
     if pca["method"] not in ("mouse_week_common", "balanced_mouse_week"):
         raise ValueError("Unknown analysis.pca.method")
     for key in ("leave_one_out", "demeaned_edges"):
@@ -114,13 +114,27 @@ def validate_analysis(analysis):
 
     if "graph" in analysis:
         graph = analysis["graph"]
-        _keys(graph, {"enabled", "coordinates", "outline", "frame", "version", "min_abs_effect"}, "analysis.graph")
+        if isinstance(graph, dict) and {"min_abs_effect", "edge_space"} & graph.keys():
+            raise ValueError("Legacy G configuration: remove analysis.graph.min_abs_effect and edge_space; "
+                             "copy the NBS analysis.graph block from configs/niid_figure.yaml and recompute from mouse data")
+        if isinstance(graph, dict) and "exchangeability" in graph:
+            raise ValueError("analysis.graph.exchangeability has been removed; delete the entire block")
+        _keys(graph, {"enabled", "mask", "coordinates", "outline", "frame", "version", "cohort", "t0",
+                      "permutations", "seed", "alpha"}, "analysis.graph (NBS)")
         if type(graph["enabled"]) is not bool:
             raise ValueError("analysis.graph.enabled requires a boolean")
-        for key in ("coordinates", "outline", "frame", "version"):
+        for key in ("mask", "coordinates", "outline", "frame", "version"):
             _optional_text(graph[key], f"analysis.graph.{key}")
-        if graph["min_abs_effect"] is not None:
-            _quantity(graph["min_abs_effect"], "analysis.graph.min_abs_effect", positive=True)
+        if graph["cohort"] not in ("available_paired", "fixed_window"):
+            raise ValueError("analysis.graph.cohort requires available_paired or fixed_window")
+        if graph["t0"] is not None:
+            _quantity(graph["t0"], "analysis.graph.t0", positive=True)
+        _int(graph["permutations"], 1, "analysis.graph.permutations")
+        _int(graph["seed"], 0, "analysis.graph.seed")
+        _fraction(graph["alpha"], "analysis.graph.alpha")
+        if graph["enabled"] and graph["t0"] is not None and (
+                scope["atlas"] != "FourNetworks" or scope["late_window"] != ["11w", "12w", "13w"]):
+            raise ValueError("G NBS requires FourNetworks with the 11w–13w late window and 03w reference")
 
     if "phenotype" in analysis:
         h = analysis["phenotype"]
@@ -168,6 +182,9 @@ def load_paper(path):
         effective = validate_render(paper["render"], paper["analysis"])
         if effective is not None:
             paper["render"] = effective
+        graph = paper["analysis"].get("graph", {})
+        if graph.get("enabled") and "G" in paper["render"]["panels"] and graph["cohort"] != paper["render"]["cohort"]:
+            raise ValueError("G NBS cohort must match render.cohort to share F's demeaned scale")
     except (yaml.YAMLError, ValueError) as exc:
         raise ValueError(f"Invalid paper config {path}: {exc}") from exc
     return paper

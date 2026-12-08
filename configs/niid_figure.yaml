@@ -26,19 +26,26 @@ analysis:
     min_valid: 1800
   heterogeneity:
     enabled: true
-    weighting: identity
+    weighting: identity   # Panel D uses the identity matrix (no edge reweighting).
     min_jackknife_mice: 8 # Below this count, report leave-one ranges, not confidence intervals.
   edges:
     enabled: true
-    test: none           # One fixed edge family is recorded; no inferential edge tests in T2.
-    direction_tolerance: 1.0e-12
+    test: none           # Panel F reports descriptive edge and network-block effects; no edgewise tests.
+    direction_tolerance: 1.0e-12  # For the Run-direction audit in F, not a filter for NBS.
   graph:
-    enabled: true          # Omit G until a reviewed, matching spatial asset pair is supplied.
-    coordinates: null      # CSV; asset paths are relative to this YAML unless absolute.
-    outline: null          # Reviewed outline and orientation JSON in the same coordinate frame.
-    frame: null
-    version: null
-    min_abs_effect: null   # Lock before inspecting formal effects; never use a top-k fallback.
+    # G runs component-level NBS on late-window, per-acquisition edge-demeaned FC.
+    # With a non-null t0, enable G only when unrestricted whole-mouse label permutation is valid.
+    enabled: true
+    mask: ../data/mask/Chamber_mask.png                   # Binary chamber mask; background/crop only.
+    coordinates: ../data/SeedFC/seed_coordinates.csv      # Relative to this YAML.
+    outline: ../data/SeedFC/chamber_outline.json
+    frame: seedfc_chamber_px
+    version: v1
+    cohort: available_paired  # Must match render.cohort when G is requested.
+    t0: 2.5              # User-selected exploratory threshold: t > 2.5 or t < -2.5.
+    permutations: 5000
+    seed: 42
+    alpha: 0.05
   phenotype:
     enabled: false         # Requires an independently confirmed mouse-level endpoint CSV.
     input: null
@@ -58,7 +65,7 @@ analysis:
     covariates: {}
     min_mice: 8
 render:
-  panels: [A, B, C, D, E, F, G, H]  # Unavailable or disabled panels are omitted, never placeholders.
+  panels: [A, B, C, D, E, F, G]  # Unavailable or disabled panels are omitted, never placeholders.
   snapshot_weeks: [03w, 09w, 12w]
   cohort: available_paired
   formats: [pdf, svg, png]
@@ -76,5 +83,4 @@ render:
   interval_alpha: 0.17
   edge_limit: null       # Shared fixed ±limit if provided; otherwise auto over all displayed F edges.
   network_order: [Motor, Somatosensory, Visual, DefaultMode]
-  graph_max_edges: 12      # Draw at most this many already-eligible edges, in locked rank order.
   graph_width_range: [0.6, 3.0]

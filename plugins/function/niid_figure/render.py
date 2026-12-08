@@ -18,10 +18,9 @@ import pandas as pd
 from srcs.core.artifacts import write_json
 from srcs.utils.visualization import settings as visualization_settings
 
-
 PANELS = "ABCDEFGH"
 AXIS_PANELS = "ABCE"
-WIDE_PANELS = "ADF"
+WIDE_PANELS = "ADFG"
 MIN_PANEL_SIZES = {"D": (7.5, 4.9), "F": (8.4, 4.7), "G": (6.5, 4.4), "H": (6.4, 4.0)}
 GROUPS = ("Aseries", "Nseries")
 SHORT = {"Aseries": "A", "Nseries": "N"}
@@ -34,10 +33,11 @@ TITLES = {
     "D": "Cross-Run reproducible between-mouse differences",
     "E": "Within-mouse FC pattern change",
     "F": "Late-window network-organized edge effects",
-    "G": "Spatial projection of concordant edge effects",
+    "G": "Significant NBS subnetworks on the brain atlas",
     "H": "Independent endpoint association within Nseries",
 }
-UNAVAILABLE = {"disabled", "insufficient_n", "missing_input", "invalid_input", "no_eligible_edges", "unavailable"}
+# G reports statistical and spatial availability separately via _g_availability.
+UNAVAILABLE = {"disabled", "insufficient_n", "missing_input", "invalid_input", "unavailable"}
 _CONTRAST = "N_minus_A"
 _CI = {"pointwise_jackknife_t", "pointwise_welch_satterthwaite_jackknife_t"}
 _D_COLUMNS = ("estimate", "low", "high", "leave_low", "leave_high", "n", "n_A", "n_N",
@@ -78,10 +78,12 @@ def validate_render(render, analysis):
         "panels", "snapshot_weeks", "weeks", "cohort", "formats", "dpi", "figsize", "panel_size",
         "font_family", "font_size", "group_colors", "linewidth", "point_size", "individual_alpha",
         "interval_alpha", "axis_limits", "edge_limit", "edge_colormap", "network_order", "roi_order", "missing_color",
-        "graph_max_edges", "graph_width_range", "optional_panel_height",
+        "graph_width_range", "optional_panel_height",
     }
     if not isinstance(render, Mapping) or any(not isinstance(key, str) for key in render):
         raise ValueError("render must be a mapping with string keys")
+    if "graph_max_edges" in render:
+        raise ValueError("render.graph_max_edges is retired: remove it; G draws entire significant NBS components")
     if unknown := set(render) - allowed:
         raise ValueError(f"Unknown render keys: {', '.join(sorted(unknown))}")
     scope = analysis["scope"]
@@ -97,7 +99,7 @@ def validate_render(render, analysis):
         font_family="DejaVu Sans", font_size=9.0, group_colors=colors, linewidth=1.8,
         point_size=24.0, individual_alpha=0.24, interval_alpha=0.17, axis_limits={},
         edge_limit=None, edge_colormap=theme["colormaps"]["diverging"], network_order=None, roi_order=None,
-        missing_color=theme["missing_color"], graph_max_edges=12, graph_width_range=[.6, 3.0], optional_panel_height=4.7,
+        missing_color=theme["missing_color"], graph_width_range=[.6, 3.0], optional_panel_height=4.7,
     )
     result.update(render)
     result["panels"] = _selection(result["panels"], PANELS, "render.panels")
@@ -140,9 +142,6 @@ def validate_render(render, analysis):
             raise ValueError(f"render.group_colors.{group} must be an opaque Matplotlib color string") from exc
         normalized_colors[group] = mpl.colors.to_hex(color)
     result["group_colors"] = normalized_colors
-    max_edges = result["graph_max_edges"]
-    if type(max_edges) is not int or max_edges < 1:
-        raise ValueError("render.graph_max_edges requires a positive integer")
     widths = _size(result["graph_width_range"], "render.graph_width_range")
     if widths[0] > widths[1]:
         raise ValueError("render.graph_width_range must be ordered [minimum, maximum]")
@@ -205,7 +204,8 @@ def _table(root, name, required, numbers=(), *, optional=False):
     if optional and not path.is_file():
         return None
     labels = required if optional else ("series", "mouse", "week", "cohort", "model", "view")
-    frame = pd.read_csv(path, keep_default_na=False, dtype=dict.fromkeys(labels, str))
+    frame = pd.read_csv(path, keep_default_na=False, dtype=dict.fromkeys(labels, str),
+                        float_precision="round_trip" if name.startswith("nbs_") else None)
     missing_cells = {"": np.nan, "NaN": np.nan, "nan": np.nan}
     required = set(required)
     if optional:
@@ -275,7 +275,7 @@ def _numeric_panels(root, options, analysis, metadata):
     values, omitted = {}, {}
     for panel in options["panels"]:
         info = status.get(panel, {})
-        if info.get("status") in UNAVAILABLE:
+        if panel != "G" and info.get("status") in UNAVAILABLE:
             omitted[panel] = {"status": info["status"], "reason": info.get("reason") or "Panel unavailable"}
             continue
         if panel in "GH":
@@ -284,11 +284,15 @@ def _numeric_panels(root, options, analysis, metadata):
                 omitted[panel] = {"status": "disabled", "reason": f"analysis.{section} is disabled"}
                 continue
             if panel == "G":
+                nbs, unavailable = _g_availability(root, options)
+                if unavailable is not None:
+                    omitted[panel] = unavailable
+                    continue
                 f_data = values.get("F") or prepare_f(root, options, analysis)
-                payload = prepare_g(root, options, analysis, f_data)
+                payload = prepare_g(root, options, analysis, f_data, nbs=nbs)
                 if payload is None:
-                    omitted[panel] = {"status": "no_eligible_edges",
-                                      "reason": "No eligible spatial edges with an estimable F view for this cohort"}
+                    omitted[panel] = {"status": "missing_input",
+                                      "reason": "Panel G requires the saved edge-demeaned F view"}
             else:
                 payload = prepare_h(root, options, analysis)
             if payload is not None:
@@ -838,65 +842,116 @@ def _graph_geometry(data, roi_order):
     return nodes, outline, midline, direction, source
 
 
-def prepare_g(root, options, analysis, f_data):
-    """Join eligible ranked raw late-window edges to the full F color space by ROI identity."""
-    if (not analysis.get("graph", {}).get("enabled", False) or f_data is None
-            or not f_data.get("arrays", {}).get(_RAW_EDGES, np.empty(0)).size):
+def _g_availability(root, options):
+    nbs = _json(root, "nbs_status.json")
+    if nbs is None:
+        return None, {"status": "legacy_bundle", "reason": "No NBS results in this bundle; recompute from mouse data to render G"}
+    if nbs.get("cohort") != options["cohort"]:
+        return nbs, {"status": "cohort_mismatch", "reason": "The saved NBS cohort differs from the displayed cohort"}
+    if nbs.get("status") != "ok":
+        return nbs, {"status": nbs.get("status") or "unavailable",
+                     "reason": nbs.get("reason") or "No significant NBS components are available for display"}
+    if nbs.get("render_status") != "ok":
+        return nbs, {"status": nbs.get("render_status") or "unavailable",
+                     "reason": nbs.get("render_reason") or "Reviewed geometry is unavailable for the significant NBS components"}
+    return nbs, None
+
+
+def prepare_g(root, options, analysis, f_data, *, nbs=None):
+    """Validate and project complete saved NBS components, with no edge-wise inference or re-ranking."""
+    space = "demeaned_F_z"
+    if not analysis.get("graph", {}).get("enabled", False) or f_data is None or space not in f_data["arrays"]:
         return None
-    status = _json(root, "graph_status.json")
-    if not status or status.get("status") != "ok":
-        return None
-    labels = ("cohort", "window", "edge_space", "roi_i", "roi_j", "eligible")
-    frame = _table(root, "graph_candidates.csv", labels, ("edge", "estimate", "rank"), optional=True)
+    if nbs is None:
+        nbs, unavailable = _g_availability(root, options)
+        if unavailable is not None:
+            return None
+    t0, alpha = (_finite(nbs.get(key), f"nbs_status.json.{key}") for key in ("t0", "alpha"))
+    if t0 <= 0 or not 0 < alpha < 1:
+        raise ValueError("G requires a positive saved NBS t0 and alpha in (0, 1)")
+    comp = _table(root, "nbs_components.csv", ("component_id", "direction"), ("n_nodes", "extent", "p_fwer"), optional=True)
+    frame = _table(root, "nbs_component_edges.csv", ("component_id", "roi_i", "roi_j"), ("edge", "t", "estimate"), optional=True)
     geometry = _json(root, "graph_geometry.json")
-    if frame is None or geometry is None:
-        raise ValueError("G status is ok but graph candidates or geometry are missing")
-    frame = frame.loc[frame.cohort.eq(options["cohort"]) & frame.window.eq(f_data["window"])
-                      & frame.edge_space.eq(_RAW_EDGES) & _boolean(frame, "eligible")].copy()
-    if frame.empty:
-        return None
+    if comp is None or frame is None or geometry is None:
+        raise ValueError("G NBS render status is ok but components, component edges, or geometry are missing")
+    _unique(comp, ("component_id",), "nbs_components.csv")
+    _unique(frame, ("component_id", "edge"), "nbs_component_edges.csv")
+    if (not comp.direction.isin(("positive", "negative")).all()
+            or not comp.component_id.str.fullmatch(r"[1-9][0-9]*").all()
+            or not (comp.p_fwer.gt(0) & comp.p_fwer.le(1)).all()
+            or not comp.n_nodes.ge(2).all() or not comp.extent.ge(1).all()
+            or not comp.n_nodes.eq(np.floor(comp.n_nodes)).all() or not comp.extent.eq(np.floor(comp.extent)).all()
+            or set(frame.component_id) - set(comp.component_id)
+            or frame.edge.duplicated().any()):
+        raise ValueError("G saved NBS component metadata or component edge IDs are inconsistent")
     nodes, outline, midline, orientation, source = _graph_geometry(geometry, f_data["roi_order"])
-    if frame[["edge", "estimate", "rank"]].isna().any(axis=None) or frame.estimate.eq(0).any():
-        raise ValueError("G eligible edges must have finite nonzero estimates and edge IDs/ranks")
-    if (not ((frame.edge >= 0) & frame.edge.eq(np.floor(frame.edge))).all()
-            or frame.edge.duplicated().any() or frame.duplicated(["roi_i", "roi_j"]).any()):
-        raise ValueError("G eligible edge IDs/pairs must be unique and canonical")
-    frame = frame.sort_values("rank")
-    if (not np.array_equal(frame["rank"].to_numpy(), np.arange(1, len(frame) + 1))
-            or not frame.index.equals(frame.assign(absolute=frame.estimate.abs()).sort_values(
-                ["absolute", "edge"], ascending=[False, True]).index)):
-        raise ValueError("G saved ranks must follow descending absolute effect then ascending edge ID")
-    original_basis = list(nodes)
-    expected_pairs = [(left, right) for j, left in enumerate(original_basis) for right in original_basis[j + 1:]]
+    mask_meta = geometry.get("mask")
+    if not isinstance(mask_meta, dict):
+        raise ValueError("G geometry lacks the validated chamber mask metadata")
+    with np.load(root / "graph_mask.npz", allow_pickle=False) as stored:
+        if not {"mask", "frame", "version", "sha256"} <= set(stored.files):
+            raise ValueError("G chamber mask bundle is incomplete")
+        chamber = stored["mask"]
+        if (str(stored["frame"].item()) != mask_meta.get("frame") or mask_meta.get("frame") != geometry.get("frame")
+                or str(stored["version"].item()) != mask_meta.get("version") or mask_meta.get("version") != geometry.get("version")
+                or str(stored["sha256"].item()) != mask_meta.get("sha256")
+                or mask_meta.get("sha256") != source.get("asset_sha256", {}).get("mask")
+                or chamber.dtype.kind != "b" or chamber.shape != (mask_meta.get("height"), mask_meta.get("width"))
+                or not chamber.any() or int(chamber.sum()) != mask_meta.get("chamber_pixels")):
+            raise ValueError("G chamber mask bundle disagrees with the verified geometry")
+    basis = (_json(root, "pca_model.json") or {}).get("roi_labels")
+    if not isinstance(basis, list) or basis != list(nodes):
+        raise ValueError("G geometry order differs from the canonical saved PCA/F edge basis")
+    expected_pairs = [(left, right) for i, left in enumerate(basis) for right in basis[i + 1:]]
     lookup = {name: i for i, name in enumerate(f_data["roi_order"])}
-    matrix = f_data["arrays"][_RAW_EDGES]
+    matrix = f_data["arrays"][space]
     width_min, width_max = options["graph_width_range"]
     bound = f_data["vmax"]
     cmap = mpl.colormaps[options["edge_colormap"]]
     norm = TwoSlopeNorm(vmin=-bound, vcenter=0, vmax=bound)
-    edges = []
-    for row in frame.itertuples(index=False):
-        index = int(row.edge)
-        if index >= len(expected_pairs) or expected_pairs[index] != (row.roi_i, row.roi_j):
-            raise ValueError(f"G edge {index} does not match the verified ordered ROI basis")
-        in_f = matrix[lookup[row.roi_i], lookup[row.roi_j]]
-        if not np.isfinite(in_f) or not np.isclose(in_f, row.estimate, rtol=1e-12, atol=1e-14):
-            raise ValueError(f"G edge {index} value does not match the published F raw estimate")
-        if int(row.rank) <= options["graph_max_edges"]:
+    components = []
+    for c in comp.loc[comp.p_fwer.le(alpha)].itertuples(index=False):
+        rows = frame.loc[frame.component_id.eq(c.component_id)].sort_values("edge")
+        if len(rows) != c.extent:
+            raise ValueError(f"G NBS component {c.component_id!r} is incomplete: expected {c.extent} edges, found {len(rows)}")
+        sign = 1 if c.direction == "positive" else -1
+        if (not rows.edge.between(0, len(expected_pairs) - 1).all() or not rows.edge.eq(np.floor(rows.edge)).all()
+                or not rows.t.mul(sign).gt(t0).all() or not rows.estimate.mul(sign).gt(0).all()):
+            raise ValueError(f"G NBS component {c.component_id!r} has invalid edge IDs, signs or t values")
+        edges = []
+        adjacent = {}
+        for row in rows.itertuples(index=False):
+            index = int(row.edge)
+            if expected_pairs[index] != (row.roi_i, row.roi_j):
+                raise ValueError(f"G edge {index} does not match the verified ordered ROI basis")
+            in_f = matrix[lookup[row.roi_i], lookup[row.roi_j]]
+            if not np.isfinite(in_f) or not np.isclose(in_f, row.estimate, rtol=1e-12, atol=1e-14):
+                raise ValueError(f"G edge {index} value does not match the published F {space} estimate")
+            adjacent.setdefault(row.roi_i, set()).add(row.roi_j)
+            adjacent.setdefault(row.roi_j, set()).add(row.roi_i)
             value = float(in_f)
             weight = min(abs(value) / bound, 1)
-            # Preserve true values in metadata and use precisely F's under/over
-            # colormap semantics (including explicitly registered extreme colors).
-            edges.append(dict(edge=index, roi_i=row.roi_i, roi_j=row.roi_j, rank=int(row.rank),
-                              estimate=value, rgba=list(map(float, cmap(norm(value)))),
+            edges.append(dict(component_id=int(c.component_id), edge=index, roi_i=row.roi_i, roi_j=row.roi_j,
+                              t=float(row.t), estimate=value, rgba=list(map(float, cmap(norm(value)))),
                               width=float(width_min + (width_max - width_min) * weight), clamped=abs(value) > bound,
-                              linestyle="solid" if value > 0 else "dashed"))
-    if not edges:
-        return None
+                              linestyle="solid" if sign == 1 else "dashed"))
+        seen, pending = set(), [next(iter(adjacent))]
+        while pending:
+            node = pending.pop()
+            if node not in seen:
+                seen.add(node)
+                pending.extend(adjacent[node] - seen)
+        if len(seen) != c.n_nodes or len(seen) != len(adjacent):
+            raise ValueError(f"G NBS component {c.component_id!r} does not match its connected node count")
+        components.append(dict(component_id=int(c.component_id), direction=c.direction, n_nodes=int(c.n_nodes),
+                               extent=int(c.extent), p_fwer=float(c.p_fwer), edges=edges))
+    if not components:
+        raise ValueError("G NBS status is ok but no saved component meets its alpha")
     return dict(nodes=nodes, outline=outline, midline=midline, orientation=orientation, asset=source,
+                mask=chamber, mask_meta=mask_meta,
                 bound=bound, colormap=options["edge_colormap"], scale_policy=f_data["scale_policy"],
-                window=f_data["window"], weeks=f_data["weeks"], edges=edges, n_eligible=len(frame),
-                width_range=[float(width_min), float(width_max)], max_edges=options["graph_max_edges"])
+                window=f_data["window"], weeks=f_data["weeks"], edge_space=space, components=components,
+                t0=t0, alpha=alpha, width_range=[float(width_min), float(width_max)])
 
 
 def _directions(ax, orientation, font_size):
@@ -916,14 +971,19 @@ def _directions(ax, orientation, font_size):
     return {key: list(value) for key, value in positions.items()}
 
 
-def draw_g(container, data, context):
-    """Draw directions and signed audited effects over the saved anatomical outline."""
-    options = context["options"]
-    ax = container.subplots()
+def _draw_g_view(ax, data, edges, options):
+    """Draw whole significant components over the reviewed brain atlas background."""
+    ax.set_title(f"Brain atlas · NBS |t| > {data['t0']:g} · component FWER α = {data['alpha']:g}",
+                 fontsize=options["font_size"])
+    chamber = data["mask"]
+    rgba = np.zeros((*chamber.shape, 4))
+    rgba[chamber] = (.945, .955, .965, 1.)
+    ax.imshow(rgba, origin="upper", extent=[0, chamber.shape[1], 0, chamber.shape[0]],
+              interpolation="nearest", zorder=0)
     outline, nodes = data["outline"], data["nodes"]
     ax.plot(*outline.T, color="#353535", linewidth=1)
     ax.axvline(data["midline"], linestyle=":", color="#a0a0a0", linewidth=.75, zorder=0)
-    for row in reversed(data["edges"]):
+    for row in reversed(edges):
         pair = np.asarray((nodes[row["roi_i"]], nodes[row["roi_j"]]))
         ax.plot(*pair.T, color=row["rgba"], linewidth=row["width"], linestyle=row["linestyle"], zorder=2)
     points = np.asarray(list(nodes.values()))
@@ -935,29 +995,46 @@ def draw_g(container, data, context):
         ax.annotate(label, point, xytext=(sign * 4, 3), textcoords="offset points", va="bottom",
                     ha="left" if sign > 0 else "right", color="#202020", fontsize=options["font_size"] * .68,
                     bbox=dict(boxstyle="square,pad=0.06", facecolor="white", linewidth=0, alpha=.75), zorder=4)
-    ax.margins(x=.17, y=.14)
+    ax.set_xlim(outline[:, 0].min() - 4, outline[:, 0].max() + 4)
+    ax.set_ylim(outline[:, 1].min() - 4, outline[:, 1].max() + 4)
     ax.set_aspect("equal", adjustable="box")
     ax.set_axis_off()
     markers = _directions(ax, data["orientation"], options["font_size"])
-    legend = [Line2D([], [], color="#333333", linestyle=style, label=f"{label} N − A")
-              for style, label in (("solid", "Positive"), ("dashed", "Negative"))]
-    ax.legend(handles=legend, loc="lower left", frameon=False, fontsize=options["font_size"] * .78)
+    legend = [Line2D([], [], color="#333333", linestyle="solid" if c["direction"] == "positive" else "dashed",
+                     label=(f"{c['component_id']} · {c['direction'].capitalize()} N − A\n"
+                            f"{c['extent']} edges · {c['n_nodes']} ROIs · FWER p = {c['p_fwer']:.4g}"))
+              for c in data["components"]]
+    ax.legend(handles=legend, loc="center left", bbox_to_anchor=(1.02, .5), frameon=False,
+              fontsize=options["font_size"] * .78)
+    return markers
+
+
+def draw_g(container, data, context):
+    """Draw a single edge-demeaned view, preserving every edge of each significant component."""
+    options = context["options"]
+    ax = container.subplots()
+    components = data["components"]
+    displayed = [edge for component in components for edge in component["edges"]]
+    markers = _draw_g_view(ax, data, displayed, options)
     bound = data["bound"]
     norm = TwoSlopeNorm(vmin=-bound, vcenter=0, vmax=bound)
-    clipped = sorted(row["edge"] for row in data["edges"] if row["clamped"])
-    under = any(row["estimate"] < -bound for row in data["edges"])
-    over = any(row["estimate"] > bound for row in data["edges"])
+    under = any(row["estimate"] < -bound for row in displayed)
+    over = any(row["estimate"] > bound for row in displayed)
     extend = "both" if under and over else "min" if under else "max" if over else "neither"
-    bar = container.colorbar(ScalarMappable(norm=norm, cmap=data["colormap"]), ax=ax, shrink=.74,
-                             extend=extend, ticks=[-bound, 0., bound], pad=.04)
-    bar.set_label("Signed N − A window change (Fisher-z)")
-    return dict(cohort=options["cohort"], window=data["window"], window_weeks=data["weeks"], edge_space=_RAW_EDGES,
-                edges=data["edges"], n_eligible=data["n_eligible"], max_edges=data["max_edges"], asset=data["asset"],
+    bar = container.colorbar(ScalarMappable(norm=norm, cmap=data["colormap"]), ax=ax, orientation="horizontal",
+                             shrink=.48, extend=extend, ticks=[-bound, 0., bound], pad=.06, aspect=32)
+    bar.set_label("Signed N − A window change, relative to the all-edge mean (Fisher-z)")
+    return dict(cohort=options["cohort"], window=data["window"], window_weeks=data["weeks"],
+                edge_space=data["edge_space"], t0=data["t0"], alpha=data["alpha"],
+                components=[dict(component_id=component["component_id"], direction=component["direction"],
+                                 n_nodes=component["n_nodes"], extent=component["extent"], p_fwer=component["p_fwer"],
+                                 edges=[row["edge"] for row in component["edges"]]) for component in components],
+                edges=[dict(row) for row in displayed], asset=data["asset"], mask=data["mask_meta"],
                 orientation=dict(**data["orientation"], markers_axes_fraction=markers, midline_x=data["midline"],
                                  plot_x_positive="right", plot_y_positive="up"),
                 colormap=data["colormap"], scale_policy=data["scale_policy"], scale_source="full_displayed_F_basis",
-                limits=dict(vmin=-bound, center=0., vmax=bound), clipped_edge_ids=clipped, colorbar_extend=extend,
-                rank_rule="saved rank: descending abs(effect), ascending edge ID for ties; cap after eligibility",
+                limits=dict(vmin=-bound, center=0., vmax=bound), colorbar_extend=extend,
+                rule="all edges of every NBS component with p_FWER <= alpha; no cap or re-ranking",
                 width_range_points=data["width_range"], width_rule="min + (max - min) * min(abs(effect) / F.vmax, 1)",
                 color_rule="F TwoSlopeNorm with identical registered colormap under/over colors",
                 sign_style={"positive": "solid", "negative": "dashed"})
@@ -1077,8 +1154,13 @@ def _captions(destination, context, drawn, omitted):
         "F": "Direct N − A difference in signed Fisher-z change from the reference; weeks are averaged within each animal first. "
              "A positive cell can mean more positive or less negative FC; it is not evidence of excitation. "
              "The raw and per-acquisition edge-demeaned estimates share one zero-centered color scale. No edge tests are shown.",
-        "G": "Projection in the supplied reviewed coordinate frame of eligible F edges. Color uses the same zero-centered "
-             "scale as F; line width encodes magnitude and solid versus dashed indicates sign. Spatial inclusion is not an edge test.",
+        "G": "Exploratory Network-Based Statistic on the same animal-level, edge-demeaned 03w change used by F. "
+             "Each mouse contributes one complete 91-edge change vector; positive (t > t0) and negative (t < −t0) "
+             "components are formed separately and share a joint permutation maximum. Only components passing the "
+             "configured component-wise FWER alpha are drawn in full on the reviewed brain atlas; the chamber mask "
+             "is a background and cropping guide, not a comparison. Color is the N − A change relative to each "
+             "acquisition's all-edge mean, not raw correlation sign or strengthening/weakening. "
+             "No single-edge corrected p-value is reported.",
         "H": "Exploratory mouse-level association with an independently measured endpoint in Nseries only. "
              "The saved endpoint and FC feature selection govern the roster; this plot is not external validation of disease specificity.",
     }
@@ -1096,6 +1178,11 @@ def _captions(destination, context, drawn, omitted):
                 notes += " Requested snapshots lacking sufficient mice in both groups: " + ", ".join(model["omitted_weeks"]) + "."
         elif panel in "BCE":
             notes += " " + _interval_title(interval) + "."
+        elif panel == "G":
+            note = drawn[panel]
+            notes += (f" NBS t0 = {note['t0']:g}; alpha = {note['alpha']:g}; "
+                      f"{len(note['components'])} component(s) drawn on the brain atlas.")
+            notes += " Edge-mean removed effects are relative to each acquisition’s all-edge mean, not GSR."
         lines.extend((f"**{panel}. {TITLES[panel]}.** {notes}", ""))
     if omitted:
         lines.extend(("## Omitted requested panels", ""))
@@ -1116,8 +1203,9 @@ def _captions(destination, context, drawn, omitted):
         "sizes (PCA snapshot counts are the plotted mouse-week points).", "",
         "B/C/E bands use the stored bootstrap endpoints; a standalone valid interval is drawn as a whisker. "
         "D uses stored jackknife intervals where supported; dashed leave-one ranges are not confidence intervals. "
-        "F uses one zero-centered scale for both raw and edge-demeaned late-window effects. G inherits that exact scale; "
-        "G edge ranks and H mouse-level coordinates come from the verified numbers, not a render-time fit. "
+        "F uses one zero-centered scale for both raw and edge-demeaned late-window effects. G inherits that scale for "
+        "the complete significant NBS components; G component extents and p-values come from the verified permutation "
+        "audit, not a render-time fit. "
         "No significance stars, automatic change point or interpolation is rendered.", "",
     ]
     (destination / "methods.md").write_text("\n".join(method), encoding="utf-8")

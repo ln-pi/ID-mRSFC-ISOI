@@ -36,8 +36,9 @@ when the native preprocessing products already exist.
 Omit `--paper-config` to use `configs/niid_figure.yaml`. `--output-root` chooses
 the parent of the new batch. Use `--dry-run` to check the batch preflight without
 creating output. Changing presentation settings still means running a new NIID
-batch from an input source. Current settings include D/F and omit G/H if the
-required evidence is unavailable. Geometry remains independently selectable
+batch from an input source when changing analysis settings. The default paper
+requests NBS for G; H remains disabled.
+For style-only changes, use the read-only rerender command below. Geometry remains independently selectable
 with `--function geometry`; it is not replaced by the NIID figure.
 NIID covers the manuscript panels for the selected atlas and two ordered Runs.
 Geometry additionally publishes per-series, per-atlas mouse-distance matrices,
@@ -54,8 +55,8 @@ and the project’s Python interpreter. The output location is the normal projec
 output unless you add `--output-root` with a writable batch parent.
 
 ```powershell
-Set-Location 'F:\Projects\ID-mRSFC-ISOI\main'
-$python = 'F:\CondaEnvs\ID-mRSFC-ISOI\python.exe'
+# Run from this repository root, with the project environment active.
+$python = 'python'
 $cfgDir = Join-Path $env:TEMP ('niid-import-' + [guid]::NewGuid().ToString('N'))
 @'
 from pathlib import Path
@@ -73,13 +74,30 @@ for group in ('Aseries', 'Nseries'):
     (folder / f'{group}.yaml').write_text(yaml.safe_dump(cfg, sort_keys=False), encoding='utf-8')
 '@ | & $python -B - "$cfgDir"
 if ($LASTEXITCODE -ne 0) { throw 'Failed to prepare NIID import configs' }
-$history = '..\P3_HighDimension\data\output\Batch_20261125-081715Z_SeedFC-AN-noGSR_Core-Geometry'
-$a = Join-Path $history 'SeedFC-Aseries-noGSR_00w-13w_10mice_2run_b36dc65f_Geometry'
-$n = Join-Path $history 'SeedFC-Nseries-noGSR_00w-13w_14mice_2run_6dbf2acc_Geometry'
+$history = 'data/output/Batch_20261130-011656Z_SeedFC-AN-noGSR_Core-NIID'
+$a = Join-Path $history 'SeedFC-Aseries-noGSR_00w-13w_10mice_2run_cd417058'
+$n = Join-Path $history 'SeedFC-Nseries-noGSR_00w-13w_14mice_2run_a8945fb0'
 $ac = Join-Path $cfgDir 'Aseries.yaml'
 $nc = Join-Path $cfgDir 'Nseries.yaml'
 & $python -B run.py --configs "$ac" "$nc" --start edges --import-fc "$a" --import-fc "$n" --function niid_figure --paper-config configs/niid_figure.yaml
 ```
+
+### Run with spatial panel G
+
+The [default paper YAML](../../../configs/niid_figure.yaml) requests A–G for
+FourNetworks/noGSR. With organized SeedFC input, run from the project root:
+
+```powershell
+python run.py --configs configs/SeedFC_Aseries_noGSR.yaml configs/SeedFC_Nseries_noGSR.yaml --start seedfc --function niid_figure --paper-config configs/niid_figure.yaml
+```
+
+The same paper YAML is used in the saved-FC import example above.
+It expects local `data/mask/Chamber_mask.png`, `data/SeedFC/seed_coordinates.csv`
+and `data/SeedFC/chamber_outline.json` (`seedfc_chamber_px`, `v1`); they are not
+included in a clean checkout. The local record traces the coordinates to Aseries
+03w Run01 A25 `Seed_QC.csv` and the outline to `Chamber_mask.png`. Supply the
+reviewed triple or point the YAML at an equivalent audited triple. `--dry-run`
+checks the plan and first-stage input, not whether G can be drawn.
 
 ## Published products
 
@@ -95,7 +113,8 @@ The new `Batch_…-NIID` includes the A/N series outputs, `batch_summary.json` a
 | `heterogeneity_week.csv`, `heterogeneity_leave_mouse.csv`, `run_repeatability.csv` | D: cross-Run heterogeneity, group contrast, whole-mouse deletions, same-mouse Run RMS and ordinary dispersion diagnostics, with masks and reasons. |
 | `edge_mouse_change.csv`, `edge_contrast.csv`, `network_block_contrast.csv` | F: labeled raw and demeaned mouse-window changes, N−A effect sizes and pointwise exploratory intervals, two Run effects, signed concordance, and raw-edge PC1 contributions. Network blocks average unique edges within each mouse before group comparison. |
 | `edge_test_family.json`, `cf_consistency.csv` | Full predeclared edge family with testing and correction disabled; exact membership and numerical C/F projection check for both windows and cohorts, and both Runs. |
-| `graph_status.json`, `graph_candidates.csv`, `graph_geometry.json` | G: enabled-panel status, all raw late F candidates and exclusion reasons when F is available, and validated geometry when supplied. Includes asset hashes and explicit frame/orientation. |
+| `nbs_config.json`, `nbs_status.json`, `nbs_animals.csv`, `nbs_edges.csv` | G: actual NBS settings, numerical and rendering status, included/excluded animals, and full edge basis with signed effects and (when tested) pooled t statistics. No individual-edge p-values. |
+| `nbs_components.csv`, `nbs_component_edges.csv`, `nbs_null_max.csv` / `nbs_null_max.npz`, `graph_geometry.json`, `graph_mask.npz` | All observed components and member edges, per-permutation positive/negative/joint maxima, the reviewed geometry, and the binary chamber mask used for background/crop when needed. |
 | `phenotype_audit.json`, `phenotype_matches.csv`, `phenotype_association.csv` | H: enabled-panel audit; when data are usable, one row per eligible/candidate Nseries mouse and the endpoint association summary. |
 | `compare/report/niid_figure/` | Combined and standalone panels for available evidence, PDF/SVG/PNG, caption/methods, `color_scales.json`, `index.json` and `manifest.json`. The manifest includes G’s exactly displayed edges and styles when drawn. |
 
@@ -125,7 +144,8 @@ jackknife intervals are pointwise, with Welch–Satterthwaite combination for th
 independent group contrast. Below `analysis.heterogeneity.min_jackknife_mice`
 per contributing group or with degenerate variance, the available deletion
 range is labeled **not a CI**. A signed estimate is not a measure of across-week
-persistence or proof of biological origin. T2 supports identity weighting only.
+persistence or proof of biological origin. Panel D uses identity-matrix weighting
+(no edge reweighting).
 
 F keeps every uniquely labeled edge on the original strict upper triangle. The
 matrix mirrors each estimate for display only; its diagonal is masked. `F_z`
@@ -133,34 +153,89 @@ and the sensitivity branch subtracting each acquisition's own all-edge mean
 share a zero-centered color scale. The late window drives the figure; exploratory
 window results stay in tables. The tested linear identity is
 `raw edge effect @ frozen PC1 loading == C window estimate`; a genuine mismatch
-prevents numeric publication. Neither demeaning nor Run direction agreement is
-GSR or independent replication. T2 accepts `analysis.edges.test: none` only;
-it publishes no p/q values or significant-edge claims.
+prevents numeric publication. Edge demeaning is not GSR, and agreement between
+Runs is not independent replication. Panel F accepts only
+`analysis.edges.test: none`; it reports effect estimates and exploratory
+intervals. Panel G uses NBS for inference at the component level.
 
-## G: spatial asset requirements
+## G: reviewed brain-atlas assets
 
-Supply `analysis.graph.coordinates` and `outline` paths relative to the paper
-YAML (or absolute), and specify the audited `frame` and `version`. The CSV
-authors must provide `roi_id,hemisphere,x,y,frame,source,version`. The JSON
-must contain `reviewed: true`, `source`, `frame`, `version`, an explicit
-`midline_x`, `orientation` with `left` equal to `left` or `right` and
-`anterior` equal to `up` or `down`, and an `outline` array of Cartesian
-`[x,y]` vertices (x rightward, y upward, simple closed polygon). The reviewer
-must verify that coordinates and outline share the specified frame, laterality
-and anterior direction. Record whether these are actual acquisition seeds or
-ROI-centroid approximations in the source. No generic atlas, inferred
-orientation, or manually transcribed placeholders qualify. The shipped paper
-config deliberately supplies no assets and no minimum effect.
+Supply `analysis.graph.mask`, `coordinates` and `outline` paths relative to the
+paper YAML (or absolute), and specify the audited `frame` and `version` shared by
+all three. `mask` is a binary chamber raster used only as the figure background
+and crop; it never enters a group comparison. Its size and content must contain
+the outline, and the outline must follow the mask's chamber shape after the frame's
+y-up orientation is applied — this checks that the mask, outline and coordinates
+share one frame instead of being flipped. The CSV must contain exactly
+`roi_id,hemisphere,x,y,frame,source,version` and one row per saved ROI with
+finite, distinct coordinates on or inside the outline and on the correct side
+of the midline. FourNetworks requires 14 paired `_L`/`_R` ROIs. The JSON must
+contain `reviewed: true`, `source`, `frame`, `version`, an explicit `midline_x`,
+`orientation` with `left` equal to `left` or `right` and `anterior` equal to
+`up` or `down`, and an `outline` array of Cartesian `[x,y]` vertices (x
+rightward, y upward, non-self-intersecting polygon with the first vertex
+repeated at the end). The reviewer must verify that coordinates and outline
+share the specified frame, laterality and anterior direction. Record whether
+these are actual acquisition seeds or ROI-centroid approximations in the
+source. No generic atlas, inferred orientation, or manually transcribed
+placeholders qualify. For an A–F run without G, set `analysis.graph.enabled: false`
+and remove `G` from `render.panels` in a copy of the paper YAML.
 
-Lock a positive `min_abs_effect` before viewing formal edge effects. G uses the
-raw **late** F slice for the displayed cohort, requires concordant signs across
-both Runs, preserves the full candidate/rejection audit, and orders its eligible
-edges by descending absolute effect and original edge ID. `graph_max_edges`
-and `graph_width_range` control display only. G uses the F colormap and full
-F range, even if F is hidden; solid/dashed lines indicate opposite signs.
-Validated geometry is kept in the numeric bundle and the raw assets are not
-copied into published products. Missing resources, invalid geometry or no
-qualifying edge omit G without suppressing F.
+### G: exploratory Network-Based Statistic (NBS)
+
+Each mouse contributes one complete vector of 91 unique edges from the 14
+FourNetworks ROIs. Use F's selected cohort (`analysis.graph.cohort`, matching
+`render.cohort` when drawing G): subtract the mean across all edges for each
+acquisition (not GSR), subtract that mouse's same-Run 03w reference, then
+average 11–13w and both Runs within the mouse. No F or legacy G edge filtering.
+
+Compute signed pooled-variance two-sample t statistics (N minus A), i.e. the
+mean difference divided by `pooled_SD * sqrt(1/n_N + 1/n_A)`.
+Zero effect with zero denominator gives t=0; an otherwise undefined or nonfinite
+edge t in the observed or any sampled assignment invalidates the complete test
+rather than removing edges/assignments. Form separate components from edges with
+`t > t0` and `t < -t0`, connected through shared ROIs; extent is unique edge count.
+Use 5000 synchronized draws by default, preserving cohort group sizes and drawing
+whole-mouse labels uniformly (independent draws; duplicate assignments possible).
+For each draw, keep the largest extent across both signs, or 0 if absent.
+`p_FWER = (1 + # joint null maxima >= observed extent) / (B + 1)`; only component
+inference, not single-edge corrected p-values. The initial exploratory threshold
+is 2.5; lock a single threshold and the cohort before computing, do not tune them
+on the outputs. See [Zalesky et al.](https://doi.org/10.1016/j.neuroimage.2010.06.041)
+and [Winkler et al.](https://doi.org/10.1016/j.neuroimage.2014.01.060).
+
+This proposal follows inspection of previous F/G, so NBS is exploratory even
+when the design supports the test. There is no configuration sign-off field:
+with G enabled and `t0` set, the code runs unrestricted whole-mouse label
+permutations. Enable G only for designs where those permutations are valid;
+turn it off if unresolved batch, litter or cluster effects, relevant
+heteroscedasticity, or covariate adjustment make this test unsuitable. The code
+does not determine validity from the FC values or switch to another test.
+
+Draw every edge in every component at `p_FWER <= alpha` (default 0.05), with
+separate signs and a shared zero-centered F demeaned-effect color scale, over the
+binary chamber mask and reviewed outline. Color indicates the N−A change
+**relative to the all-edge mean**, not raw correlation sign, strengthening or
+weakening. `no_significant_component` omits G, no fallback. A passing NBS test
+with missing or mismatched spatial resources still publishes its numeric
+audit, records `missing_spatial_asset`, and draws no brain map. A disabled section
+records `disabled`. Old YAML keys `analysis.graph.min_abs_effect`,
+`analysis.graph.edge_space`, `analysis.graph.exchangeability` and `render.graph_max_edges` must be removed by migrating
+to the current configuration; old candidate products need recomputation from
+mouse data, not reinterpretation as NBS.
+
+### Rerender without computing statistics
+
+In a copy of the **same** paper YAML, edit only `render` (for example the DPI,
+formats or font); keep `analysis` identical. From the project root, publish to
+a new directory outside the source batch:
+
+```powershell
+python -m plugins.function.niid_figure.workflow --numeric 'data/output/<new-batch>/compare/results/niid_figure' --paper-config 'configs/niid_style.yaml' --destination 'data/output/<new-report-directory>'
+```
+
+This checks the numerical index and leaves the input batch untouched. To change
+NBS threshold, permutations, assets or cohort, run a new numerical batch.
 
 ## H: independent endpoint only (off by default)
 

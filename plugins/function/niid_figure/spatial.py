@@ -1,9 +1,8 @@
-"""Reviewed resource validation and deterministic numeric edge eligibility for NIID G.
+"""Publish reviewed spatial geometry for the NIID G network-based statistic.
 
-Frame coordinates use Cartesian plot axes (x increasing to the right, y increasing
-up). Anatomical orientation and the midline must be declared by the reviewer;
-there is no inferred atlas registration or substitute geometry. Eligibility uses
-raw F late-window results and never adds edges to reach a display count.
+Geometry is independent of inference and never changes which effects are tested.
+Frame coordinates use Cartesian axes (x right, y up); anatomical orientation and
+midline must be declared by the reviewer, not inferred.
 """
 import csv
 from hashlib import sha256
@@ -17,14 +16,10 @@ import numpy as np
 from srcs.core.artifacts import write_json
 
 
-COHORTS = ("available_paired", "fixed_window")
 COORD_COLUMNS = ("roi_id", "hemisphere", "x", "y", "frame", "source", "version")
-F_COLUMNS = ("cohort", "window", "edge_space", "edge", "roi_i", "roi_j", "estimate", "run1_estimate",
-             "run2_estimate", "n_A", "n_N", "run_direction_concordant", "direction_status")
-CANDIDATE_COLUMNS = (*F_COLUMNS, "abs_effect", "min_abs_effect", "eligible", "reason", "rank")
-PRODUCTS = ("graph_status.json", "graph_candidates.csv", "graph_geometry.json")
+GEOMETRY_NAME = "graph_geometry.json"
+MASK_NAME = "graph_mask.npz"
 GEOMETRY_SCHEMA = "niid_figure_graph_geometry"
-STATUS_SCHEMA = "niid_figure_graph_status"
 EPS = 1e-10  # Relative to the unitized reviewed contour, not raw coordinate units.
 
 
@@ -47,23 +42,11 @@ def _number(value):
     return number if isfinite(number) else None
 
 
-def _integer(value):
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _bool(value):
-    return {"true": True, "false": False, "1": True, "0": False}.get(value.strip().casefold())
-
-
-def _read_csv(text, columns, *, exact=False):
+def _read_coordinates(text):
     reader = csv.DictReader(StringIO(text, newline=""), strict=True)
     header = reader.fieldnames or []
-    if (len(set(header)) != len(header) or not set(columns) <= set(header)
-            or (exact and set(header) != set(columns))):
-        raise ValueError(f"CSV must provide {'exactly' if exact else 'at least'} these fields: {', '.join(columns)}")
+    if len(header) != len(COORD_COLUMNS) or set(header) != set(COORD_COLUMNS):
+        raise ValueError(f"CSV must provide exactly these fields: {', '.join(COORD_COLUMNS)}")
     records = list(reader)
     if any(None in row or any(value is None for value in row.values()) for row in records):
         raise ValueError("CSV records must match the header width")
@@ -95,77 +78,7 @@ def _basis(stores, scope):
     if any(list(store.roi_labels) != roi or not np.array_equal(store.edge_index, edge_index)
            for store in stores.values()):
         raise ValueError("Saved ordered ROI labels and canonical F edge axes do not agree")
-    basis = [(roi[i], roi[j]) for i, j in edge_index.T]
-    return roi, basis
-
-
-def _candidate(row, threshold):
-    parsed = {key: row.get(key) for key in F_COLUMNS}
-    for key in ("edge", "n_A", "n_N"):
-        parsed[key] = _integer(parsed[key])
-    for key in ("estimate", "run1_estimate", "run2_estimate"):
-        parsed[key] = _number(parsed[key])
-    parsed["run_direction_concordant"] = _bool(parsed["run_direction_concordant"] or "")
-    estimate, run1, run2 = (parsed[key] for key in ("estimate", "run1_estimate", "run2_estimate"))
-    effect = abs(estimate) if estimate is not None else None
-    if None in (estimate, run1, run2):
-        reason = "unestimated_f_effect"
-    elif parsed["run_direction_concordant"] is not True:
-        reason = "f_run_directions_not_concordant"
-    elif not (min(estimate, run1, run2) > 0 or max(estimate, run1, run2) < 0):
-        reason = "inconsistent_f_signs"
-    elif threshold is None:
-        reason = "no_positive_effect_threshold"
-    elif effect < threshold:
-        reason = "below_min_abs_effect"
-    else:
-        reason = "eligible"
-    return {**parsed, "eligible": reason == "eligible", "reason": reason, "rank": None,
-            "abs_effect": effect, "min_abs_effect": threshold}
-
-
-def _candidates(path, basis, threshold):
-    try:
-        text = path.read_text(encoding="utf-8-sig")
-    except OSError as exc:
-        raise ValueError(f"Cannot read F late raw candidates: {exc}") from exc
-    records = _read_csv(text, F_COLUMNS)
-    seen, candidates, invalid = set(), [], False
-    for raw in records:
-        if raw["window"] != "late" or raw["edge_space"] != "F_z":
-            continue
-        row = _candidate(raw, threshold)
-        edge, cohort = row["edge"], row["cohort"]
-        key = cohort, edge
-        if (cohort not in COHORTS or edge is None or not 0 <= edge < len(basis)
-                or (row["roi_i"], row["roi_j"]) != basis[edge]):
-            row.update(eligible=False, reason="noncanonical_f_edge")
-            invalid = True
-        elif key in seen:
-            row.update(eligible=False, reason="duplicate_f_edge")
-            invalid = True
-        else:
-            seen.add(key)
-        candidates.append(row)
-    for cohort in COHORTS:
-        for edge, (roi_i, roi_j) in enumerate(basis):
-            if (cohort, edge) not in seen:
-                row = _candidate(dict(cohort=cohort, window="late", edge_space="F_z", edge=edge,
-                                      roi_i=roi_i, roi_j=roi_j), threshold)
-                row.update(eligible=False, reason="missing_canonical_f_edge")
-                candidates.append(row)
-                invalid = True
-    if invalid:
-        # Never leave anything marked selectable from an incomplete or mislabeled basis.
-        for row in candidates:
-            if row["eligible"]:
-                row.update(eligible=False, reason="invalid_f_edge_basis")
-    else:
-        for cohort in COHORTS:
-            eligible = [row for row in candidates if row["cohort"] == cohort and row["eligible"]]
-            for rank, row in enumerate(sorted(eligible, key=lambda item: (-item["abs_effect"], item["edge"])), 1):
-                row["rank"] = rank
-    return candidates, invalid
+    return roi
 
 
 def _cross(a, b, p):
@@ -230,7 +143,50 @@ def _contour(vertices):
     return norm, normalized
 
 
-def _geometry(coord_text, outline_text, roi, graph, checksums):
+def _mask_array(encoded, vertices, shape_note):
+    """Decode the binary chamber raster and confirm it shares the outline frame."""
+    from io import BytesIO
+
+    import matplotlib.image as mpimg
+    from matplotlib.path import Path as Polygon
+
+    if not encoded.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Chamber mask must be a PNG raster")
+    try:
+        image = mpimg.imread(BytesIO(encoded), format="png")
+    except (ValueError, OSError, SyntaxError) as exc:
+        raise ValueError(f"Cannot decode chamber mask PNG: {exc}") from exc
+    alpha = None
+    if image.ndim == 3:
+        channels = image.shape[-1]
+        if channels in (2, 4):
+            alpha = image[..., -1]
+        image = image[..., :3].mean(axis=-1) if channels >= 3 else image[..., 0]
+    if image.ndim != 2 or min(image.shape) < 2:
+        raise ValueError("Chamber mask must decode to a two-dimensional raster")
+    chamber = image > .5
+    if alpha is not None:
+        chamber &= alpha > .5
+    if not chamber.any():
+        raise ValueError("Chamber mask contains no positive chamber area")
+    height, width = chamber.shape
+    points = np.asarray(vertices, dtype=float)
+    xs, ys = points[:, 0], points[:, 1]
+    if xs.min() < 0 or xs.max() > width or ys.min() < 0 or ys.max() > height:
+        raise ValueError("Chamber mask size does not contain the reviewed outline")
+    rows, cols = np.mgrid[0:height, 0:width]
+    # The raster row axis descends while the reviewed frame has y increasing upward.
+    sample = np.c_[cols.ravel() + .5, (height - .5 - rows).ravel()]
+    polygon = Polygon(points).contains_points(sample).reshape(height, width)
+    union = int(np.count_nonzero(polygon | chamber))
+    iou = np.count_nonzero(polygon & chamber) / union if union else 0.
+    if iou < .9:
+        raise ValueError(f"Chamber mask shape does not match the reviewed outline ({shape_note}); "
+                         f"overlap fraction {iou:.3f}")
+    return chamber
+
+
+def _geometry(coord_text, outline_text, roi, graph, checksums, mask_encoded):
     asset = json.loads(outline_text, object_pairs_hook=_json_object)
     if not isinstance(asset, dict) or asset.get("reviewed") is not True:
         raise ValueError("Outline must explicitly mark this coordinate/frame pairing as reviewed: true")
@@ -255,7 +211,7 @@ def _geometry(coord_text, outline_text, roi, graph, checksums):
         raise ValueError("Reviewed midline_x must cross the contour's x range")
 
     nodes, coords = {}, set()
-    for row in _read_csv(coord_text, COORD_COLUMNS, exact=True):
+    for row in _read_coordinates(coord_text):
         key = row["roi_id"]
         if key not in roi or key in nodes:
             raise ValueError(f"Unknown or duplicate coordinate ROI: {key!r}")
@@ -280,93 +236,69 @@ def _geometry(coord_text, outline_text, roi, graph, checksums):
         raise ValueError(f"Coordinate asset lacks saved ROI labels: {', '.join(sorted(set(roi) - nodes.keys()))}")
     if {node["hemisphere"] for node in nodes.values()} != {"L", "R"}:
         raise ValueError("Coordinate asset must include both hemispheres")
+    chamber = _mask_array(mask_encoded, vertices, f"{graph.get('frame')} / {graph.get('version')}")
+    mask = dict(sha256=checksums["mask"], height=int(chamber.shape[0]), width=int(chamber.shape[1]),
+                frame=asset["frame"], version=asset["version"], chamber_pixels=int(chamber.sum()))
     return dict(schema=GEOMETRY_SCHEMA, frame=asset["frame"], version=asset["version"], source=asset["source"],
                 reviewed=True, orientation=orientation, midline_x=midline, outline=vertices,
-                nodes=[nodes[key] for key in roi], asset_sha256=checksums)
+                nodes=[nodes[key] for key in roi], asset_sha256=checksums, mask=mask), chamber
 
 
-def _asset_text(assets):
-    texts, checksums, errors = {}, {}, {}
-    for key in ("coordinates", "outline"):
+def _asset_bytes(assets):
+    blobs, checksums, errors = {}, {}, {}
+    for key in ("mask", "coordinates", "outline"):
         path = assets.get(key)
         if path is None:
-            errors[key] = ("missing_input", f"No reviewed {key} resource was supplied")
+            errors[key] = f"No reviewed {key} resource was supplied"
             continue
         try:
             encoded = Path(path).read_bytes()
             checksums[key] = sha256(encoded).hexdigest()
-            texts[key] = encoded.decode("utf-8-sig")
+            blobs[key] = encoded
         except FileNotFoundError:
-            errors[key] = ("missing_input", f"The configured {key} resource was not found")
+            errors[key] = f"The configured {key} resource was not found"
         except (OSError, UnicodeError) as exc:
-            errors[key] = ("invalid_input", f"Cannot read {key} as UTF-8: {exc}")
-    return texts, checksums, errors
+            errors[key] = f"Cannot read {key}: {exc}"
+    texts = {}
+    try:
+        for key in ("coordinates", "outline"):
+            if key in blobs:
+                texts[key] = blobs[key].decode("utf-8-sig")
+    except UnicodeError as exc:
+        errors["text"] = f"Coordinate/outline resources must be UTF-8: {exc}"
+    return texts, blobs.get("mask"), checksums, errors
 
 
 def compute_g(stores, analysis, destination, *, assets):
-    """Write G eligibility/audit without mutating F; unavailable G never prevents F.
+    """Publish NBS inference first, then attempt to attach the reviewed spatial frame."""
+    from .nbs import compute_nbs
 
-    `destination` is the new numerical staging bundle after F has run. `assets`
-    supplies resolved Paths (or None); resource hashes correspond to the exact
-    bytes read. Missing or invalid inputs omit G instead of fabricating geometry.
-    """
-    graph = analysis.get("graph", {})
-    if not graph.get("enabled", False):
-        return {"status": "disabled", "reason": "analysis.graph.enabled is false"}
     destination = Path(destination)
-    destination.mkdir(parents=True, exist_ok=True)
-    if any((destination / name).exists() for name in PRODUCTS):
+    status_path = destination / "nbs_status.json"
+    geometry_path = destination / GEOMETRY_NAME
+    mask_path = destination / MASK_NAME
+    if any(path.exists() or path.is_symlink() for path in (status_path, geometry_path, mask_path)):
         raise ValueError("G can only write to a fresh numerical staging destination")
-
-    value = graph.get("min_abs_effect")
-    threshold = float(value) if _real(value) and value > 0 else None
-    threshold_status = ("ok" if threshold is not None else "missing_input" if value is None else "invalid_input")
-    texts, checksums, errors = _asset_text(assets)
-    status = dict(schema=STATUS_SCHEMA, status="ok", reason="", min_abs_effect=threshold,
-                  threshold_status=threshold_status, window="late", edge_space="F_z", frame=graph.get("frame"),
-                  version=graph.get("version"), asset_sha256=checksums, geometry_status="missing_input",
-                  candidate_status="missing_input", candidate_count=0, eligible_by_cohort={key: 0 for key in COHORTS})
-    roi = None
-    problems = []
-    if threshold_status != "ok":
-        problems.append((threshold_status, "Set a positive min_abs_effect before selecting G edges"))
-    try:
-        roi, basis = _basis(stores, analysis["scope"])
-        f_path = destination / "edge_contrast.csv"
-        if not f_path.is_file():
-            problems.append(("missing_input", "F edge_contrast.csv is unavailable"))
-        else:
-            rows, invalid = _candidates(f_path, basis, threshold)
-            with (destination / "graph_candidates.csv").open("w", encoding="utf-8", newline="") as stream:
-                writer = csv.DictWriter(stream, CANDIDATE_COLUMNS, lineterminator="\n")
-                writer.writeheader()
-                writer.writerows(rows)
-            status.update(candidate_status="invalid_input" if invalid else "ok", candidate_count=len(rows),
-                          eligible_by_cohort={key: sum(row["cohort"] == key and row["eligible"] for row in rows)
-                                              for key in COHORTS})
-            if invalid:
-                problems.append(("invalid_input", "F late raw edges do not cover the canonical basis exactly once per cohort"))
-    except (ValueError, UnicodeError, csv.Error) as exc:
-        status["candidate_status"] = "invalid_input"
-        problems.append(("invalid_input", str(exc)))
-
-    if errors:
-        status["geometry_status"] = "invalid_input" if any(kind == "invalid_input" for kind, _ in errors.values()) else "missing_input"
-        problems.extend(errors.values())
-    elif roi is None:
-        status["geometry_status"] = "invalid_input"
+    status = dict(compute_nbs(analysis, destination))
+    if status["status"] != "ok":
+        status.update(render_status="not_applicable", render_reason=f"NBS status: {status['status']}")
     else:
+        texts, mask_bytes, checksums, errors = _asset_bytes(assets)
+        status["asset_sha256"] = checksums
         try:
-            geometry = _geometry(texts["coordinates"], texts["outline"], roi, graph, checksums)
-            write_json(destination / "graph_geometry.json", geometry)
-            status["geometry_status"] = "ok"
-        except (ValueError, csv.Error, OverflowError) as exc:
-            status["geometry_status"] = "invalid_input"
-            problems.append(("invalid_input", str(exc)))
-    if problems:
-        status.update(status="invalid_input" if any(kind == "invalid_input" for kind, _ in problems) else "missing_input",
-                      reason="; ".join(reason for _, reason in problems))
-    elif not any(status["eligible_by_cohort"].values()):
-        status.update(status="no_eligible_edges", reason="No raw late-window F edge passed Run concordance and the locked effect threshold")
-    write_json(destination / "graph_status.json", status)
+            roi = _basis(stores, analysis["scope"])
+            if errors:
+                raise ValueError("; ".join(errors.values()))
+            geometry, chamber = _geometry(texts["coordinates"], texts["outline"], roi,
+                                          analysis["graph"], checksums, mask_bytes)
+        except (ValueError, csv.Error, OverflowError, OSError) as exc:
+            status.update(render_status="missing_spatial_asset", render_reason=str(exc))
+        else:
+            np.savez_compressed(mask_path, mask=chamber, frame=np.asarray(geometry["frame"]),
+                                version=np.asarray(geometry["version"]),
+                                sha256=np.asarray(geometry["mask"]["sha256"]))
+            write_json(geometry_path, geometry)
+            status.update(render_status="ok", render_reason="", geometry_path=GEOMETRY_NAME,
+                          mask_path=MASK_NAME)
+    write_json(status_path, status)
     return status

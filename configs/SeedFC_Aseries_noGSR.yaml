@@ -223,7 +223,7 @@ plugins:                                                         #	Source and fu
       options:                                                   #	Settings passed to the source adapter.
         branch: noGSR                                            #	Name of the input processing branch.
         series: Aseries                                          #	Series label used to identify the dataset and reports.
-        source: ../data/SeedFC_001_008/organized_original_ids    #	Root folder of organized SeedFC recordings.
+        source: ./data/SeedFC                                    #	Root folder of organized SeedFC recordings.
         partitions:                                              #	SeedFC partitions and their ROI exclusion rules.
           FourNetworks:                                          #	ROI selection for the FourNetworks partition.
             exclude:                                             #	ROI labels omitted from the partition.

@@ -1,4 +1,4 @@
-"""Panel F: animal-window FC edge and network effects; no edge testing in T2."""
+"""Panel F: descriptive mouse-level window contrasts for FC edges and network blocks."""
 from itertools import combinations_with_replacement
 import json
 from pathlib import Path

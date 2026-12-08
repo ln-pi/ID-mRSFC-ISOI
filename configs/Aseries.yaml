@@ -1,6 +1,6 @@
 paths:                                                       #	Locations of input, output and log files.
   raw: data\raw\                                             #	Directory containing raw recordings.
-  processed: E:\data\processed\                              #	Directory containing preprocessed recordings.
+  processed: data/processed                              #	Directory containing preprocessed recordings.
   output: data\output\                                       #	Root directory for analysis outputs.
   mask: data\mask\                                           #	Directory containing atlas masks.
   log: data/output/_logs/Aseries.log                         #	Path of the workflow log file.

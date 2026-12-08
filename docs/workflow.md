@@ -1,10 +1,10 @@
 # 统一流程
 
-本机可直接使用已安装的环境启动，无需先激活 Conda：
+在项目根目录运行，先激活项目环境（也可直接指定已安装环境的 Python）：
 
 ```powershell
-Set-Location F:\Projects\ID-mRSFC-ISOI\P3_HighDimension
-$python = "F:\CondaEnvs\ID-mRSFC-ISOI\python.exe"
+# 在本仓库根目录运行（包含 run.py 和 configs/）
+$python = 'python'
 & $python run.py --help
 & $python run.py -c configs/SeedFC_Aseries_noGSR.yaml --stage seedfc --dry-run
 ```
@@ -22,18 +22,24 @@ python run.py --from "<旧输出目录>" --stage report
 
 输入及插件配置见 [插件契约](plugin_contract.md)。重绘和显式比较都创建新批次，已有输入系列保持只读。配对比较按鼠 ID、周次和 Run 对齐，双方有效采集必须一致，不自动取交集。`--configs` 不会自动触发 GSR/noGSR 配对。示例见 [批次输出布局](batch_output.md)。
 
-论文主图另有默认关闭的 [NIID 论文图插件](../plugins/function/niid_figure/README.md)。在完整 A/N 批次使用 `--configs … --function niid_figure --paper-config configs/niid_figure.yaml`，可从原始输入或分别导入两组已完成的 FC；数值分析与作图在同一批次发布。G/H 仅在对应证据通过校验时出图。NIID 不提供历史结果重绘；常规报告入口与 Geometry 不变。
+论文主图另有默认关闭的 [NIID 论文图插件](../plugins/function/niid_figure/README.md)。在新建、完整的 A/N 批次使用 `--function niid_figure`，可从原生采集或已处理信号起步，也可分别导入两组已完成的 FC，或选择 SeedFC 来源；数值分析与作图在同一批次发布。要从已整理的 SeedFC 运行论文图，并在满足设计条件时将显著 NBS 子网络映射到本地空间资产，在项目根目录运行：
+
+```powershell
+python run.py --configs configs/SeedFC_Aseries_noGSR.yaml configs/SeedFC_Nseries_noGSR.yaml --start seedfc --function niid_figure --paper-config configs/niid_figure.yaml
+```
+
+先附加 `--dry-run` 可检查执行计划和首阶段输入，但不表示 G 的 mask/坐标/轮廓已经通过校验。省略 `--paper-config` 则使用 `configs/niid_figure.yaml`。G 启用且 `t0` 非空即按无约束整鼠标签置换运行；若设计不适用，请关闭 G。只绘制通过两方向共同 FWER 校正且三份空间资产一致的分量，mask 仅作背景与裁剪。资产与设计要求见 [NIID 配置说明](config.md#niid-论文图与空间面板-g)。新数值包支持[仅修改样式的 NIID 重绘](../plugins/function/niid_figure/README.md#rerender-without-computing-statistics)；旧候选表不可重绘为 NBS。常规报告入口与 Geometry 不变。
 
 相对路径以当前 `run.py` 所在的工作树为根。入口不依赖 VS Code debug 或手工设置 PYTHONPATH。
 
 ```powershell
 conda activate ID-mRSFC-ISOI
-Set-Location F:\Projects\ID-mRSFC-ISOI\P3_HighDimension
+# 在本仓库根目录运行（包含 run.py 和 configs/）
 python run.py --dry-run
 .\run.ps1 --dry-run
 ```
 
-`run.ps1` 默认调用已激活环境的 python，也可通过 `ISOI_PYTHON` 指定解释器。两种入口传递相同参数和退出码。配置相对路径以 P3 工作树为基准；协调器按配置、阶段启动独立 worker。失败返回非零码，批次根的 `batch_summary.json` 保留执行状态。`--output-root` 指定批次的父目录，`--dry-run` 只打印计划和校验首阶段，不落盘。
+`run.ps1` 默认调用已激活环境的 python，也可通过 `ISOI_PYTHON` 指定解释器。两种入口传递相同参数和退出码。命令行配置路径及系列 YAML 的数据路径相对项目根解析；论文 YAML 的 G/H 资产路径相对其自身目录解析。协调器按配置、阶段启动独立 worker。失败返回非零码，批次根的 `batch_summary.json` 保留执行状态。`--output-root` 指定批次的父目录，`--dry-run` 只打印计划和校验首阶段，不落盘。
 
 ## 阶段
 

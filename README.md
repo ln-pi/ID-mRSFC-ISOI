@@ -6,7 +6,7 @@ The project connects acquisition-level preprocessing, cortical functional connec
 
 ## Workflow and plugins
 
-The workflow supports native FC and audited SeedFC imports. Optional analysis plugins consume the saved edge store. Offline HTML/PDF reports and independent A/N or paired GSR displays use saved products. See the [workflow](docs/workflow.md) and [plugin contract](docs/plugin_contract.md).
+The workflow supports native FC and audited SeedFC imports. Optional analysis plugins consume the saved edge store. Offline HTML/PDF reports and independent A/N or paired GSR displays use saved products. The optional [NIID manuscript figure](plugins/function/niid_figure/README.md) runs in a fresh A/N batch. See the [workflow](docs/workflow.md) and [plugin contract](docs/plugin_contract.md).
 
 ## Features
 
@@ -24,6 +24,12 @@ The workflow supports native FC and audited SeedFC imports. Optional analysis pl
 - Figures generated independently from saved analysis results.
 
 ## Data organization
+
+Organized recordings and the two spatial assets for SeedFC live under
+`data/SeedFC/` in the project root. Keep that directory when moving an analysis
+workspace; it is ignored by Git and is not supplied by cloning the repository.
+Native acquisition inputs and prepared signals, if used, go in `data/raw/` and
+`data/processed/` (or paths explicitly set in the native series configs).
 
 The recording structure is **mouse × week × Run**. The example A-series and N-series configurations cover `00w–13w` with two same-day recordings, `Run01` and `Run02`. Mouse lists, paths, cortical partitions, and analysis selections are specified in YAML configuration files.
 
@@ -167,6 +173,14 @@ python run.py --from "data/output/<batch>/<Aseries-directory>" --stage report --
 ```
 
 `--report-section` selects `pairwise`, `descriptive`, `stability`, `longitudinal`, `combined`, `statistics`, or `all`. Numerical outputs and figure generation are separate, so saved analyses can be redrawn without rerunning their calculations.
+
+For the FourNetworks/noGSR NIID figure with spatial panel G:
+
+```powershell
+python run.py --configs configs/SeedFC_Aseries_noGSR.yaml configs/SeedFC_Nseries_noGSR.yaml --start seedfc --function niid_figure --paper-config configs/niid_figure.yaml
+```
+
+The [default NIID paper configuration](configs/niid_figure.yaml) requires local `data/mask/Chamber_mask.png`, SeedFC ROI coordinates and a reviewed Chamber outline; these are not included in a clean checkout. G uses exploratory Network-Based Statistic (NBS) on per-acquisition edge-demeaned FC. Positive and negative components are formed separately and corrected against a joint permutation maximum; the shipped YAML uses `|t| > 2.5` and 5000 whole-mouse label draws, and runs NBS when G and its threshold are enabled. The method assumes unrestricted whole-mouse label permutation is valid for the design; disable G if it is not. If no component passes or the spatial assets are unavailable, G is omitted without a fallback; the mask is background/crop only and never enters a comparison. Find the NBS audit in `compare/results/niid_figure/` and available figures in `compare/report/niid_figure/` inside the new batch. See the [NIID configuration reference](docs/config.md#niid-论文图与空间面板-g) for prerequisites and omission rules.
 
 ## Outputs
 

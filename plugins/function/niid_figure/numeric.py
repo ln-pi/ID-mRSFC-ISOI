@@ -14,7 +14,8 @@ import pandas as pd
 from srcs.utils.edge_store import EdgeStore
 from srcs.utils.storage import save_json, save_table
 
-from ._pca import SIGN_RULE, align, fit, reproject, save_models, stability
+from ._pca import SIGN_RULE, align, fit, save_models, stability
+from ._pca import reproject as reproject  # Public saved-basis API documented in the README.
 
 COHORTS = ("available_paired", "fixed_window")
 FROZEN_INTERVAL = "pointwise_percentile_conditional_frozen_pca"
@@ -458,7 +459,7 @@ def _panel_status(series, groups, scope, model, masks, primary_groups, primary_c
 
 
 def compute(stores: dict[str, EdgeStore], analysis: dict, destination: Path, *, week_positions=None) -> None:
-    """Write T1 tables to an integration-owned staging destination. Inputs are read-only."""
+    """Write A/B/C/E tables to the workflow's staging directory without changing inputs."""
     scope, pca, inference = (analysis[key] for key in ("scope", "pca", "inference"))
     groups, weeks, runs = (scope[key] for key in ("groups", "weeks", "runs"))
     primary = pca["method"]

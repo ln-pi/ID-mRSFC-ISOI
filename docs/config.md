@@ -1,13 +1,13 @@
 # 配置与数组契约
 
-配置使用 YAML；相对路径以 P3 工作树根目录解析，绝对路径保持绝对路径语义。`configs/default.yaml` 是可用的 A 系列示例，不再是全 null 的占位模板。系列配置记录有序鼠名单，各周实际有效样本数由数据审计决定。
+配置使用 YAML；系列数据路径相对包含 `run.py` 的项目根目录解析，论文 YAML 中 G/H 资产路径相对 YAML 所在目录解析；绝对路径保持原义。`configs/default.yaml` 是可用的 A 系列示例，不再是全 null 的占位模板。系列配置记录有序鼠名单，各周实际有效样本数由数据审计决定。
 
 ## 配置字段
 
 | 字段 | 含义 |
 | --- | --- |
 | paths.raw / processed | 每次采集的原始/处理后数据根目录 |
-| paths.mask | ROI PNG 与 Chamber_Mask.png；默认 ../data/mask |
+| paths.mask | ROI PNG 与 Chamber_mask.png；默认 `data/mask` |
 | paths.output | 批次父目录；日志随批次保存，旧 `paths.log` 字段不再使用 |
 | variables.dataset | 路径附加目录 ID，可为空 |
 | variables.Mouse_ids / Week_ids / Run_ids | 显式、有序、唯一的采集维度标签 |
@@ -61,6 +61,36 @@ visualization:
 - `fixed` 需要一对有限、严格递增的 `limits`，发散范围须关于 0 对称。指标覆盖优先于全局设置。默认 FC 和补充 ICC 采用 [-1,1]。越界细胞使用配置的 `under_color`、`over_color`，色条显示扩展端并记录越界数量。缺失颜色由 `missing_color` 设置。适用报告中的 `color_scales.json` 记录实测范围、显示范围、色图和有效、缺失、越界数量。
 - `time_start: start` 显示保存的全部分析周，`baseline` 从 `descriptive.reference_week` 开始显示。基线必须存在于选择的分析周次。阶段纵向统计复用可见周的结果，阶段相似性在阶段窗口变化时读经校验的 edge store 在内存中聚合。数值阶段输出保留原周次。 `display_cohorts` 控制几何、纵向和合并区域图的队列。
 - 组别、Run 标记、图网络类别及配准脑区类别由 `series_colors`、`view_markers`、`graph_palette` 和 `alignment.atlas_palette` 控制。旧保存配置的 pairwise 与 ID 色条限值仍可作为兼容入口，新配置统一使用 `metrics`。
+
+## NIID 论文图与空间面板 G
+
+通过 `--function niid_figure --paper-config <YAML>` 在新 A/N 批次启用论文图插件。`--paper-config` 省略时使用 [默认论文配置](../configs/niid_figure.yaml)：该配置请求 A–G，其中 G 仅使用探索性 NBS；默认 `t0: 2.5`、5000 次置换、`alpha: 0.05`。启用 G 且 `t0` 非空时执行置换，不需要额外的确认字段。论文 YAML 顶层分为 `analysis` 和 `render`，空间资产的相对路径以该 YAML 所在目录解析，不以工作树根解析。
+
+| 论文配置字段 | 含义 |
+| --- | --- |
+| `analysis.graph.enabled` / `render.panels` | 前者启用 G 的数值审计，后者需包含 `G` 才会尝试出图；G 依赖启用的 F 数值分析，不要求显示 F 面板。 |
+| `analysis.graph.mask` / `coordinates` / `outline` / `frame` / `version` | 二值 chamber mask（仅作背景与裁剪，不参与组比较）、ROI 坐标 CSV、经审阅轮廓 JSON；三份资产与 YAML 的 `frame`、`version` 必须一致，mask 尺寸与 chamber 形状须与轮廓同向匹配。 |
+| `analysis.graph.cohort` | 使用 F 的鼠级 03w→11–13w 变化和纳入标准（`available_paired` 或 `fixed_window`）。G 的唯一边空间是逐采集减去全边均值的 `demeaned_F_z`，不是 GSR；绘制 G 时 `render.cohort` 必须与之相同。 |
+| `analysis.graph.t0` | 一次检验只用一个正阈值；分别用 `t > t0` 和 `t < −t0` 构图。正负单独找分量，不混合连边。`null` 不运行 NBS。 |
+| `analysis.graph.permutations` / `seed` / `alpha` | 固定组鼠数，整鼠标签置换；全部边同步。每轮取正、负两方向共同最大分量边数，输出含观测排列的分量级校正 p 值；没有单边 NBS p 值。 |
+| `render.graph_width_range` | 只控制样式，不限边数。G 画出通过校正的完整分量，沿用 F 的 `demeaned_F_z` 零中心效应色阶。 |
+
+坐标 CSV 必须且仅含 `roi_id,hemisphere,x,y,frame,source,version`；每个保存的 ROI 恰有一行，坐标有限、互异，位于轮廓之内或边界上，并符合审阅的中线和半球方向。FourNetworks 要求 14 个成对的 `_L`/`_R` ROI。轮廓 JSON 必须包含 `reviewed: true`、`source`、`frame`、`version`、`midline_x`、`orientation`（`left: left|right`、`anterior: up|down`）及显式闭合、不自交的 `outline` 坐标数组；绘图坐标为 x 向右、y 向上。`source` 记录依据是采集 seed 还是 ROI 质心近似，不用通用图谱或推断方向替代。chamber mask 为二值栅格，要求轮廓落在其尺寸内、mask 的 chamber 范围与轮廓跨度一致，且轮廓按 y 向上约定落在 chamber 内；不符即视为方向或尺寸不一致。
+
+默认论文配置指向 `data/mask/Chamber_mask.png`、`data/SeedFC/seed_coordinates.csv` 和 `data/SeedFC/chamber_outline.json`（`seedfc_chamber_px`、`v1`）；均为本地数据，不随干净检出提供。状态分别为：无显著分量 `no_significant_component`、缺空间资源 `missing_spatial_asset`、关闭 `disabled`；它们都省略 G 且不影响 F，缺空间资产不阻止统计结果发布。旧 G 参数须按新默认 YAML 迁移，旧候选表不能用于重绘 NBS。参见[运行示例](workflow.md)和[批次产物](batch_output.md#niid-论文图产物)。
+
+## 配置重叠与维护建议
+
+`configs/` 当前有 6 份 YAML，没有完全相同的两份。按解析后的字段比较（列表和空映射各算一个字段）：
+
+| 配置 | 比较结果 | 建议 |
+| --- | --- | --- |
+| [默认配置](../configs/default.yaml) | 显式可用的 A 系列示例，也是运行时读取的可视化默认值来源；CLI 无参数选原生 A/N 两份配置 | 保留；其他 YAML 不会继承其整棵配置树。 |
+| [原生 A](../configs/Aseries.yaml) / [原生 N](../configs/Nseries.yaml) | 103 项中 99 项相同；不同的是鼠名单、系列标签、窗口解释和 `paths.log` | 两份都保留。共用设置多，但系列和队列不同。 |
+| [SeedFC A](../configs/SeedFC_Aseries_noGSR.yaml) / [SeedFC N](../configs/SeedFC_Nseries_noGSR.yaml) | 126 项中 121 项相同；除上述四项外，来源插件的 `series` 也不同 | 两份都保留；同一数据根不等于同一系列。 |
+| [默认论文](../configs/niid_figure.yaml) | 唯一的 NIID 论文预设，显式请求 A–G，H 保持禁用 | 从 SeedFC 或导入 FC 跑论文图都用这一份。 |
+
+四份系列预设各有 71 个 `visualization` 字段与默认值相同，可以作为后续精简候选；SeedFC 的 `time_start` 和 `display_cohorts` 是实际覆盖值。精简前需考虑历史批次依赖完整配置摘要：即使生效的绘图参数不变，删除重复字段也可能影响续跑匹配。
 
 ## 补充指标与代码内约束
 

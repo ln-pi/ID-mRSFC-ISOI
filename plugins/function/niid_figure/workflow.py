@@ -31,12 +31,14 @@ PANEL_PRODUCTS = {
     "heterogeneity": ("D", "heterogeneity", {"heterogeneity_week.csv", "heterogeneity_leave_mouse.csv", "run_repeatability.csv"}),
     "edges": ("F", "edge_effects", {"edge_mouse_change.csv", "edge_contrast.csv", "network_block_contrast.csv",
                                      "edge_test_family.json", "cf_consistency.csv"}),
-    "graph": ("G", "spatial", {"graph_status.json"}),
+    "graph": ("G", "spatial", {"nbs_status.json", "nbs_config.json", "nbs_animals.csv", "nbs_edges.csv",
+                               "nbs_components.csv", "nbs_component_edges.csv", "nbs_null_max.csv",
+                               "nbs_null_max.npz"}),
     "phenotype": ("H", "phenotype", {"phenotype_audit.json"}),
 }
-ASSET_INPUTS = {"graph": {"coordinates": ".csv", "outline": ".json"}, "phenotype": {"input": ".csv"}}
-ESTIMABLE_PRODUCTS = {"G": {"graph_candidates.csv", "graph_geometry.json"},
-                      "H": {"phenotype_matches.csv", "phenotype_association.csv"}}
+ASSET_INPUTS = {"graph": {"mask": ".png", "coordinates": ".csv", "outline": ".json"},
+                "phenotype": {"input": ".csv"}}
+ESTIMABLE_PRODUCTS = {"H": {"phenotype_matches.csv", "phenotype_association.csv"}}
 
 
 def _active(analysis, section):
@@ -44,7 +46,11 @@ def _active(analysis, section):
 
 
 def _required_products(analysis, panels=None):
-    required = REQUIRED.union(*(files for section, (_, _, files) in PANEL_PRODUCTS.items() if _active(analysis, section)))
+    required = set(REQUIRED).union(*(files for section, (_, _, files) in PANEL_PRODUCTS.items()
+                                      if _active(analysis, section)))
+    graph = (panels or {}).get("G", {})
+    if graph.get("render_status") == "ok":
+        required.update({"graph_geometry.json", "graph_mask.npz"})
     return required.union(*(files for panel, files in ESTIMABLE_PRODUCTS.items()
                             if (panels or {}).get(panel, {}).get("status") == "ok"))
 
@@ -150,7 +156,7 @@ def _numerical_payload(analysis, identities, positions, networks, project, *, as
         if _active(analysis, section):
             code.update(code_closure(project, f"{__package__}.{module}"))
     libraries = {"numpy": np.__version__, "pandas": pandas.__version__, "sklearn": sklearn.__version__}
-    if _active(analysis, "heterogeneity"):
+    if _active(analysis, "heterogeneity") or _active(analysis, "graph"):
         import scipy
         libraries["scipy"] = scipy.__version__
     return {
@@ -177,8 +183,17 @@ def _verify_numeric(directory):
             or _read_json(directory / "analysis_config.json") != payload["analysis"]):
         raise ValueError(f"Invalid NIID numerical identity: {directory}")
     panels = _read_json(directory / "panel_status.json")["panels"]
-    if not _required_products(payload["analysis"], panels) <= files.keys():
-        raise ValueError(f"Required panel products missing from NIID numerical index: {path}")
+    if _active(payload["analysis"], "graph"):
+        if "nbs_status.json" not in files:
+            raise ValueError("Historical NIID G has no NBS results; recompute G from mouse-level data in a fresh batch")
+        if _read_json(directory / "nbs_status.json") != panels.get("G"):
+            raise ValueError("NIID NBS status disagrees with the panel status")
+    missing = _required_products(payload["analysis"], panels) - files.keys()
+    if missing:
+        hint = (" Recompute NIID G from mouse-level data in a fresh batch; this bundle predates the current NBS contract."
+                if missing & {"graph_mask.npz", "nbs_null_max.npz", "nbs_status.json"} else "")
+        raise ValueError(f"Required panel products missing from NIID numerical index: {path}: "
+                         f"{', '.join(sorted(missing))}.{hint}")
     return receipt
 
 
@@ -203,7 +218,7 @@ def _write_numeric(destination, stores, payload, provenance, *, snapshots):
             if _active(analysis, "edges"):
                 from .edge_effects import compute_f
                 status["panels"]["F"] = compute_f(stores, analysis, stage, network_mapping=payload["network_mapping"])
-            if _active(analysis, "graph"):
+            if "graph" in analysis:
                 from .spatial import compute_g
                 status["panels"]["G"] = compute_g(stores, analysis, stage, assets=_stage_assets(snapshots, "graph", staging))
             if _active(analysis, "phenotype"):
@@ -211,7 +226,7 @@ def _write_numeric(destination, stores, payload, provenance, *, snapshots):
                 status["panels"]["H"] = compute_h(stores, analysis, stage,
                     assets=_stage_assets(snapshots, "phenotype", staging), week_positions=payload["week_positions"])
             for section, (panel, _, _) in PANEL_PRODUCTS.items():
-                if not _active(analysis, section):
+                if not _active(analysis, section) and panel not in status["panels"]:
                     status["panels"][panel] = {"status": "disabled", "reason": f"analysis.{section} is disabled"}
             write_json(status_path, status)
             write_json(stage / "analysis_config.json", analysis)
@@ -284,3 +299,37 @@ def run_batch(outputs, contexts, *, destination, paper_config=None, prepared=Non
     receipt = _write_numeric(numeric, stores, payload, sources, snapshots=snapshots)
     _write_render(numeric, report, paper, receipt)
     return [{"numeric": numeric, "path": report, "numerical_hash": receipt["numerical_hash"]}]
+
+
+def render_saved(numeric, report, paper_path):
+    """Read a verified NBS-era bundle and publish a new report, never recalculate."""
+    numeric, report = Path(numeric).resolve(), Path(report).resolve()
+    if report.exists() or report.is_relative_to(numeric):
+        raise ValueError("NIID rerender needs a new report directory outside the numerical bundle")
+    if numeric.parts[-3:] == NUMERIC_DIR.parts and report.is_relative_to(numeric.parents[2]):
+        raise ValueError("NIID rerender must publish outside the source batch")
+    paper = load_paper(paper_path)
+    receipt = _verify_numeric(numeric)
+    if paper["analysis"] != receipt["identity"]["analysis"]:
+        raise ValueError("Rerender may change render settings only; recompute from mouse data for changes to analysis")
+    report.parent.mkdir(parents=True, exist_ok=True)
+    _write_render(numeric, report, paper, receipt)
+    return report
+
+
+def _render_cli():
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Render a verified NIID numerical bundle without recalculation")
+    parser.add_argument("--numeric", type=Path, required=True, help="Existing compare/results/niid_figure directory")
+    parser.add_argument("--paper-config", type=Path, required=True, help="Original analysis with optional render-only edits")
+    parser.add_argument("--destination", type=Path, required=True, help="Fresh report directory outside the source batch")
+    args = parser.parse_args()
+    try:
+        print(render_saved(args.numeric, args.destination, args.paper_config))
+    except (OSError, ValueError) as exc:
+        parser.exit(2, f"NIID rerender: {exc}\n")
+
+
+if __name__ == "__main__":
+    _render_cli()
