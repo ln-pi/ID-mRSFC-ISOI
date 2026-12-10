@@ -30,6 +30,12 @@ python run.py --configs configs/SeedFC_Aseries_noGSR.yaml configs/SeedFC_Nseries
 
 先附加 `--dry-run` 可检查执行计划和首阶段输入，但不表示 G 的 mask/坐标/轮廓已经通过校验。省略 `--paper-config` 则使用 `configs/niid_figure.yaml`。G 启用且 `t0` 非空即按无约束整鼠标签置换运行；若设计不适用，请关闭 G。只绘制通过两方向共同 FWER 校正且三份空间资产一致的分量，mask 仅作背景与裁剪。资产与设计要求见 [NIID 配置说明](config.md#niid-论文图与空间面板-g)。新数值包支持[仅修改样式的 NIID 重绘](../plugins/function/niid_figure/README.md#rerender-without-computing-statistics)；旧候选表不可重绘为 NBS。常规报告入口与 Geometry 不变。
 
+独立的 [NIID Identity 插件](../plugins/function/niid_identity/README.md) 也可在新 SeedFC A/N 批次启用。它在两组完成后读取新生成的 EdgeStore，发布 A–E 身份识别图与对应数表，不要求启用论文图插件，也不接受 `--paper-config` 作为身份图配置。
+
+```powershell
+python run.py --configs configs/SeedFC_Aseries_noGSR.yaml configs/SeedFC_Nseries_noGSR.yaml --start seedfc --function niid_identity
+```
+
 相对路径以当前 `run.py` 所在的工作树为根。入口不依赖 VS Code debug 或手工设置 PYTHONPATH。
 
 ```powershell

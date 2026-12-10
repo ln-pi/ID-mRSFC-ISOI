@@ -1,0 +1,10 @@
+id: niid_identity
+kind: function
+dependencies: [numpy, matplotlib, yaml]
+batch:
+  pair: an
+  validate: workflow:validate_batch
+  run: workflow:run_batch
+standalone:
+  compute: workflow:compute_saved
+  render: workflow:render_saved

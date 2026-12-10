@@ -103,6 +103,21 @@ def run_batch(configs, *, project_root, stage=None, start=None, dry_run=False,
         paper_config = (root / paper_config).resolve() if paper_config is not None else None
         prepared = plugin.entry(spec["validate"])(contexts, paper_config=paper_config)
         function_kwargs["niid_figure"] = dict(paper_config=paper_config, prepared=prepared)
+    identity_name = "niid_identity"
+    identity_enabled = [any(plugin.spec["id"] == identity_name for plugin in workflow.functions)
+                        for workflow in workflows]
+    if any(identity_enabled):
+        if not is_an_pair(scopes) or not all(identity_enabled):
+            raise ValueError("niid_identity requires exactly two independent same-branch A/N configurations, both enabled")
+        if stage or not full_report or any("edges" not in plan for plan in plans):
+            raise ValueError("niid_identity requires a full batch plan containing edges and report")
+        if resume_batch is not None:
+            raise ValueError("niid_identity requires a fresh batch; use its standalone commands for saved inputs")
+        hook = next(((plugin, spec) for name, plugin, spec in functions if name == identity_name), None)
+        if hook is None or not hook[1].get("validate") or not hook[1].get("run"):
+            raise ValueError("niid_identity batch hooks are incomplete")
+        plugin, spec = hook
+        function_kwargs[identity_name] = {"prepared": plugin.entry(spec["validate"])(contexts)}
     names = [context.analysis_tag for context in contexts]
     if len(set(name.casefold() for name in names)) != len(names):
         raise ValueError("Two configurations resolve to the same series directory; use distinct configurations")
@@ -117,6 +132,8 @@ def run_batch(configs, *, project_root, stage=None, start=None, dry_run=False,
         task += "-Geometry"
     if niid:
         task += "-NIID"
+    if any(identity_enabled):
+        task += "-Identity"
     if tag and tag.casefold() not in task.casefold().split("-"):
         task += "-" + tag
     if resume_batch is not None:

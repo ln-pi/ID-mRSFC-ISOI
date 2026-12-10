@@ -37,6 +37,8 @@ def main(argv=None):
     if args.compare or args.saved_output:
         if 'niid_figure' in args.function or args.paper_config is not None:
             parser.error('niid_figure and --paper-config require a full A/N batch, not --compare or --from')
+        if 'niid_identity' in args.function:
+            parser.error('niid_identity as a batch function requires a fresh A/N batch; use its standalone workflow for saved inputs')
     if args.compare:
         if any((args.stage, args.start, args.saved_output, args.config, args.configs, args.tag,
                 args.import_fc, args.resume_batch, args.report_section != 'all')):

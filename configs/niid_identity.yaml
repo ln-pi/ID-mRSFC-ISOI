@@ -1,0 +1,20 @@
+# Standalone identity analysis from saved A/N EdgeStores.
+analysis:
+  dataset: SeedFC
+  branch: noGSR
+  atlas: FourNetworks
+  groups: [Aseries, Nseries]
+  reference_week: 03w  # Post-injection reference, never a pre-injection baseline.
+  weeks: [03w, 04w, 05w, 06w, 07w, 08w, 09w, 10w, 11w, 12w, 13w]
+  runs: [Run01, Run02]  # Both directions are saved; C displays only Run01 → Run02.
+  primary_candidates: fixed_reference  # Weekly intersection is also saved as a separate analysis.
+  tie_tolerance: 1.0e-12  # Absolute tolerance on unrounded Pearson r.
+render:
+  example_weeks: [04w, 13w]
+  colors: {Aseries: '#386A9E', Nseries: '#AC482C'}
+  figsize: [12, 18]
+  panel_size: [9, 5]
+  formats: [pdf, svg, png]
+  dpi: 220
+  font_size: 9
+  cmap: coolwarm
